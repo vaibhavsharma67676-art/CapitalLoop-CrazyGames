@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ConnectionBanner } from './components/ConnectionBanner';
 import { ThemeCustomizer } from './components/ThemeCustomizer';
@@ -9,6 +9,7 @@ import { useTheme } from './hooks/useTheme';
 import { AboutLegalModal, type InfoModalTab } from './modals/AboutLegalModal';
 import { ModalShell } from './modals/ModalShell';
 import { RoomRouterPage } from './pages/RoomRouterPage';
+import { initCrazyGamesSdk, sdkLoadingStop } from './services/crazyGamesSdk';
 
 export function App() {
   const session = useGameSession();
@@ -16,6 +17,18 @@ export function App() {
   const themeState = useTheme();
   const [themeOpen, setThemeOpen] = useState(false);
   const [infoTab, setInfoTab] = useState<InfoModalTab | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void initCrazyGamesSdk().finally(() => {
+      if (active) {
+        sdkLoadingStop();
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   return (
     <ErrorBoundary>
@@ -26,7 +39,7 @@ export function App() {
         themeMode={themeState.theme.mode}
         onToggleTheme={themeState.toggleMode}
         onOpenTheme={() => setThemeOpen(true)}
-        onOpenInfo={(tab = 'about') => setInfoTab(tab)}
+        onOpenInfo={(tab = 'rules') => setInfoTab(tab)}
       />
 
       {themeOpen && (
