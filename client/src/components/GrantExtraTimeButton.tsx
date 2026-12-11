@@ -4,8 +4,12 @@ import {
   type ClientGameState,
   type GameAction,
 } from '@capitalloop/shared';
-import { memo, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { ClockIcon } from '../assets/icons';
+import {
+  isCrazyGamesAdRunning,
+  subscribeCrazyGamesAdPause,
+} from '../services/crazyGamesSdk';
 
 interface GrantExtraTimeButtonProps {
   gameState: ClientGameState;
@@ -17,8 +21,9 @@ interface GrantExtraTimeButtonProps {
 
 /**
  * Request-first extra-time control (+1 minute per grant):
- * - Active player clicks "Ask +1m" to request extra time.
- * - Non-active players only see "Give +1m" while the active player is actively requesting it.
+ * - Active player clicks "+1m?" to request extra time.
+ * - Non-active players only see "Give +1m" while the active player is requesting it.
+ * - Automatically disables while a CrazyGames ad is running.
  */
 export const GrantExtraTimeButton = memo(function GrantExtraTimeButton({
   gameState,
@@ -27,6 +32,11 @@ export const GrantExtraTimeButton = memo(function GrantExtraTimeButton({
   compact = false,
 }: GrantExtraTimeButtonProps) {
   const [busy, setBusy] = useState(false);
+  const [adPaused, setAdPaused] = useState<boolean>(() => isCrazyGamesAdRunning());
+
+  useEffect(() => {
+    return subscribeCrazyGamesAdPause(setAdPaused);
+  }, []);
 
   const currentPlayerId = gameState.turnOrder[gameState.currentPlayerIndex];
   const currentPlayer = currentPlayerId ? gameState.players[currentPlayerId] : undefined;
@@ -57,7 +67,7 @@ export const GrantExtraTimeButton = memo(function GrantExtraTimeButton({
       : `${EXTRA_TIME_GRANT_SECONDS}s`;
 
   const handleRequest = async () => {
-    if (busy || isRequested || !hasCapRemaining) return;
+    if (busy || adPaused || isRequested || !hasCapRemaining) return;
     setBusy(true);
     try {
       await onAction({ type: 'REQUEST_EXTRA_TIME' });
@@ -67,7 +77,7 @@ export const GrantExtraTimeButton = memo(function GrantExtraTimeButton({
   };
 
   const handleGrant = async () => {
-    if (busy || !isRequested || !hasCapRemaining) return;
+    if (busy || adPaused || !isRequested || !hasCapRemaining) return;
     setBusy(true);
     try {
       await onAction({ type: 'GRANT_EXTRA_TIME' });
@@ -92,9 +102,9 @@ export const GrantExtraTimeButton = memo(function GrantExtraTimeButton({
     return (
       <button
         type="button"
-        className={`btn btn-xs grant-time-btn ${isRequested ? 'btn-secondary' : 'btn-secondary'}`}
+        className="btn btn-xs grant-time-btn btn-secondary"
         onClick={() => void handleRequest()}
-        disabled={busy || isRequested}
+        disabled={busy || adPaused || isRequested}
         aria-label={title}
         title={title}
         style={compact ? { padding: '0 8px', minHeight: 32, fontSize: '0.7rem', gap: 4 } : undefined}
@@ -116,13 +126,13 @@ export const GrantExtraTimeButton = memo(function GrantExtraTimeButton({
       type="button"
       className="btn btn-warning btn-xs grant-time-btn"
       onClick={() => void handleGrant()}
-      disabled={busy}
+      disabled={busy || adPaused}
       aria-label={grantTitle}
       title={grantTitle}
       style={compact ? { padding: '0 8px', minHeight: 32, fontSize: '0.7rem', gap: 4 } : undefined}
     >
       <ClockIcon size={12} />
-      <span>{compact ? `Give +${unitLabel}` : `Give +${unitLabel}`}</span>
+      <span>{`Give +${unitLabel}`}</span>
     </button>
   );
 });
