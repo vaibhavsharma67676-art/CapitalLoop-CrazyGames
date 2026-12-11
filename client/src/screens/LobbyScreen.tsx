@@ -9,7 +9,7 @@ import {
   type PartialGameSettings,
   type PrivateRoomSnapshot,
 } from '@capitalloop/shared';
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { CapitalLoopLogo } from '../assets/CapitalLoopLogo';
 import {
   CheckIcon,
@@ -28,6 +28,11 @@ import { ChatPanel } from '../components/ChatPanel';
 import { EmojiPicker } from '../components/EmojiPicker';
 import { SettingsPanel } from '../components/SettingsPanel';
 import type { InfoModalTab } from '../modals/AboutLegalModal';
+import {
+  createCrazyGamesInviteLink,
+  hideCrazyGamesInviteButton,
+  showCrazyGamesInviteButton,
+} from '../services/crazyGamesSdk';
 import { soundService } from '../services/soundService';
 import type { ThemeMode } from '../types/theme';
 
@@ -43,6 +48,34 @@ function getLobbyTeamMeta(teamId: string | null | undefined) {
   const preset = TEAM_COLOR_PRESETS.find((tp) => tp.id === teamId);
   if (preset) return preset;
   return getTeamPreset(teamId);
+}
+
+async function copyTextSafe(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to legacy textarea copy inside restricted iframes
+    }
+  }
+
+  if (typeof document === 'undefined') return false;
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    textarea.style.pointerEvents = 'none';
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
 }
 
 function ChatBubbleIcon({ size = 14 }: { size?: number }) {
@@ -73,7 +106,7 @@ interface LobbyScreenProps {
   onUpdateSettings: (patch: PartialGameSettings) => Promise<void>;
   onToggleLock: (isLocked: boolean) => Promise<void>;
   onKickPlayer: (targetPlayerId: string) => Promise<void>;
-  /** Section 17 — host assigns a player (human or bot) to a team (TEAM mode only). */
+  /** Host assigns a player (human or bot) to a team (TEAM mode only). */
   onAssignTeam: (targetPlayerId: string, teamId: string | null) => Promise<void>;
   onAddBot: (difficulty: BotDifficulty, nickname?: string) => Promise<boolean>;
   onRemoveBot: (botId: string) => Promise<boolean>;
@@ -119,6 +152,19 @@ export function LobbyScreen({
     new Set(room.chat.map((m) => m.id)),
   );
 
+  // Sync CrazyGames floating invite button for open private rooms
+  useEffect(() => {
+    const canInvite = room.visibility !== 'PUBLIC_MATCH' && !room.isLocked;
+    if (canInvite) {
+      showCrazyGamesInviteButton(room.roomCode);
+    } else {
+      hideCrazyGamesInviteButton();
+    }
+    return () => {
+      hideCrazyGamesInviteButton();
+    };
+  }, [room.roomCode, room.visibility, room.isLocked]);
+
   // Detect whether the Lobby chat box is currently visible in the viewport
   useEffect(() => {
     const el = lobbyChatWrapRef.current;
@@ -126,7 +172,9 @@ export function LobbyScreen({
 
     const observer = new IntersectionObserver(
       (entries) => {
-        const visible = entries.some((entry) => entry.isIntersecting && entry.intersectionRatio >= 0.35);
+        const visible = entries.some(
+          (entry) => entry.isIntersecting && entry.intersectionRatio >= 0.35,
+        );
         isChatVisibleRef.current = visible;
         if (visible) {
           setUnreadChatCount(0);
@@ -167,10 +215,6 @@ export function LobbyScreen({
     const el = lobbyChatWrapRef.current;
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      const input = el.querySelector<HTMLInputElement>('input[type="text"]');
-      if (input) {
-        window.setTimeout(() => input.focus({ preventScroll: true }), 260);
-      }
     }
   };
 
@@ -178,7 +222,11 @@ export function LobbyScreen({
   const isHost = room.hostId === myPlayerId;
   const isTeamMode = room.settings.gameMode === 'TEAM';
   const myTeamMeta = isTeamMode ? getLobbyTeamMeta(me?.teamId) : null;
-  const inviteUrl = `${window.location.origin}/join/${room.roomCode}`;
+
+  const inviteUrl = useMemo(
+    () => createCrazyGamesInviteLink(room.roomCode),
+    [room.roomCode],
+  );
 
   const usedColors = new Set(
     room.players.filter((p) => p.id !== myPlayerId).map((p) => p.color.toLowerCase()),
@@ -201,12 +249,13 @@ export function LobbyScreen({
   const canAddMoreBots = isHost && room.players.length < room.settings.maxPlayers;
 
   const copyInvite = async () => {
-    try {
-      await navigator.clipboard.writeText(inviteUrl);
+    const freshLink = createCrazyGamesInviteLink(room.roomCode);
+    const ok = await copyTextSafe(freshLink);
+    if (ok) {
       setCopied(true);
-      onCopied('Invite link copied to clipboard!');
+      onCopied('CrazyGames invite link copied!');
       window.setTimeout(() => setCopied(false), 2000);
-    } catch {
+    } else {
       onCopied(`Room code: ${room.roomCode}`);
     }
   };
@@ -243,7 +292,7 @@ export function LobbyScreen({
             className={`btn btn-secondary btn-sm lobby-chat-jump-btn ${unreadChatCount > 0 ? 'has-unread' : ''}`}
             onClick={handleJumpToChat}
             aria-label={unreadChatCount > 0 ? `Chat, ${unreadChatCount} unread messages` : 'Jump to Lobby Chat'}
-            title="Jump to Room Chat"
+            title="Jump to Quick Chat"
           >
             <ChatBubbleIcon size={14} />
             <span>{unreadChatCount > 0 ? `Chat (${unreadChatCount})` : 'Chat'}</span>
@@ -261,9 +310,9 @@ export function LobbyScreen({
           <button
             type="button"
             className="icon-btn"
-            title="Rules & About"
+            title="Rules & Info"
             onClick={() => onOpenInfo('rules')}
-            aria-label="Rules and About"
+            aria-label="Rules and Info"
           >
             <InfoIcon size={15} />
           </button>
@@ -341,7 +390,7 @@ export function LobbyScreen({
                   onClick={() => void copyInvite()}
                 >
                   {copied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-                  {copied ? 'Copied' : 'Copy'}
+                  {copied ? 'Copied' : 'Copy Invite'}
                 </button>
               </div>
             </div>
@@ -371,12 +420,12 @@ export function LobbyScreen({
                   marginBottom: 8,
                   padding: '6px 9px',
                   borderRadius: 8,
-                  background: 'rgba(255, 107, 91, 0.1)',
+                  background: 'rgba(139, 92, 246, 0.14)',
                   border: '1px solid var(--border-subtle)',
                 }}
               >
                 <strong>Team Rules:</strong> $0 teammate rent • Shared color sets for building •
-                Whole team wins together • Private Team Chat enabled.
+                Whole team wins together • Private Team Quick Chat enabled.
               </div>
             )}
 
@@ -452,7 +501,6 @@ export function LobbyScreen({
                     </div>
 
                     <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                      {/* Host team assignment dropdown (works for BOTH humans and AI bots) */}
                       {isHost && isTeamMode && (
                         <select
                           className="select-field team-assign-select"
@@ -620,7 +668,7 @@ export function LobbyScreen({
           </div>
         </section>
 
-        {/* Right Column: Room & Team Chat */}
+        {/* Right Column: Room & Team Quick Chat */}
         <div
           ref={lobbyChatWrapRef}
           className="lobby-chat-wrap"
