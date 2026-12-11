@@ -1,11 +1,46 @@
 import type { ClientToServerEvents, ServerToClientEvents } from '@capitalloop/shared';
 import type { Server, Socket } from 'socket.io';
 import type { GameController } from '../game/gameController';
-import type { MatchmakingManager } from '../rooms/matchmakingManager';
+import type { MatchFormedResult, MatchmakingManager } from '../rooms/matchmakingManager';
 import type { RoomManager } from '../rooms/roomManager';
 import type { SlidingWindowRateLimiter } from '../security/rateLimiter';
 import { matchmakingJoinSchema } from '../security/validators';
 import { getSocketClientIp } from './roomSocketHandlers';
+
+/**
+ * Joins all matched human sockets into their newly created Quick Match room
+ * and emits `matchmaking:matched` with each player's private credentials.
+ */
+export function dispatchFormedQuickMatch(
+  io: Server<ClientToServerEvents, ServerToClientEvents>,
+  roomManager: RoomManager,
+  match: MatchFormedResult,
+): boolean {
+  const { roomCode, assignments } = match;
+  const record = roomManager.getRoomRecord(roomCode);
+  if (!record) {
+    return false;
+  }
+
+  for (const assignment of assignments) {
+    const peerSocket = io.sockets.sockets.get(assignment.socketId);
+    if (peerSocket) {
+      void peerSocket.join(roomCode);
+    }
+  }
+
+  for (const assignment of assignments) {
+    const peerSocket = io.sockets.sockets.get(assignment.socketId);
+    if (peerSocket) {
+      peerSocket.emit('matchmaking:matched', {
+        credentials: assignment.credentials,
+        room: roomManager.toSnapshot(record, assignment.credentials.playerId),
+      });
+    }
+  }
+
+  return true;
+}
 
 export function registerMatchmakingSocketHandlers(
   io: Server<ClientToServerEvents, ServerToClientEvents>,
@@ -62,18 +97,8 @@ export function registerMatchmakingSocketHandlers(
       return;
     }
 
-    // Match formed: place all matched players into the MATCH_SETUP settings confirmation stage
-    // (manual start only — no auto-start countdown timer)
-    const { roomCode, assignments } = outcome.match;
-    for (const assignment of assignments) {
-      const peerSocket = io.sockets.sockets.get(assignment.socketId);
-      if (peerSocket) {
-        void peerSocket.join(roomCode);
-      }
-    }
-
-    const record = roomManager.getRoomRecord(roomCode);
-    if (!record) {
+    const dispatched = dispatchFormedQuickMatch(io, roomManager, outcome.match);
+    if (!dispatched) {
       ack({
         ok: false,
         code: 'MATCH_START_FAILED',
@@ -82,23 +107,11 @@ export function registerMatchmakingSocketHandlers(
       return;
     }
 
-    const snapshot = roomManager.toSnapshot(record);
-
-    for (const assignment of assignments) {
-      const peerSocket = io.sockets.sockets.get(assignment.socketId);
-      if (peerSocket) {
-        peerSocket.emit('matchmaking:matched', {
-          credentials: assignment.credentials,
-          room: snapshot,
-        });
-      }
-    }
-
     ack({
       ok: true,
       data: {
         status: 'MATCHED',
-        queueSize: assignments.length,
+        queueSize: outcome.match.assignments.length,
         targetPlayers: parsed.data.targetPlayers,
         waitedSeconds: 0,
         mapId: parsed.data.mapId,
