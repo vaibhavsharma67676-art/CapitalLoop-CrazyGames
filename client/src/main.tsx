@@ -10,6 +10,7 @@ import './styles/premium-navy-theme.css';
 import { App } from './App';
 import { initCrazyGamesSdk, sdkLoadingStart } from './services/crazyGamesSdk';
 
+// Queue loadingStart and initialize SDK v3 once in strict order
 sdkLoadingStart();
 void initCrazyGamesSdk();
 
