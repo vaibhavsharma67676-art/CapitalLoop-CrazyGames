@@ -1,4 +1,8 @@
 import {
+  isCrazyGamesForcedMuted,
+  subscribeCrazyGamesMute,
+} from './crazyGamesSdk';
+import {
   loadMusicEnabled,
   loadMusicVolume,
   loadSfxVolume,
@@ -68,11 +72,8 @@ const AMBIENT_CHORDS: readonly (readonly number[])[] = [
 ];
 
 /**
- * Lightweight, zero-dependency Web Audio engine with distinct, clean SFX per game event
- * and independent Ambient Music controls.
- * - Soft attack envelopes prevent clicks/pops on mobile & wired speakers.
- * - Reuses a single tiny noise buffer for crisp percussive dice & lock textures (zero lag).
- * - Automatically pauses background music when tab is hidden.
+ * Lightweight, zero-dependency Web Audio engine with distinct, clean SFX per game event,
+ * independent Ambient Music controls, and strict CrazyGames portal/ad mute synchronization.
  */
 class SoundService {
   private ctx: AudioContext | null = null;
@@ -82,6 +83,7 @@ class SoundService {
   private chordIndex = 0;
 
   private muted: boolean = loadSoundMuted();
+  private externalMuted: boolean = isCrazyGamesForcedMuted();
   private sfxVolume: number = loadSfxVolume();
   private musicVolume: number = loadMusicVolume();
   private musicEnabled: boolean = loadMusicEnabled();
@@ -90,15 +92,21 @@ class SoundService {
   private listeners = new Set<SoundListener>();
   private unlockBound = false;
   private visibilityBound = false;
+  private sdkMuteBound = false;
 
   constructor() {
     this.bindAutoplayUnlock();
     this.bindVisibilityPause();
+    this.bindCrazyGamesMute();
+  }
+
+  private isEffectivelyMuted(): boolean {
+    return this.muted || this.externalMuted;
   }
 
   getState(): AudioStateSnapshot {
     return {
-      muted: this.muted,
+      muted: this.isEffectivelyMuted(),
       volume: this.sfxVolume,
       sfxVolume: this.sfxVolume,
       musicVolume: this.musicVolume,
@@ -114,7 +122,7 @@ class SoundService {
   }
 
   isMuted(): boolean {
-    return this.muted;
+    return this.isEffectivelyMuted();
   }
 
   getVolume(): number {
@@ -176,7 +184,7 @@ class SoundService {
       saveSoundMuted(false);
     }
     saveMusicEnabled(enabled);
-    if (enabled) {
+    if (enabled && !this.externalMuted) {
       this.unlock();
     }
     this.syncMusicLoop();
@@ -194,11 +202,11 @@ class SoundService {
     this.updateMusicGainLive();
     this.syncMusicLoop();
     this.notify();
-    return this.muted;
+    return this.isEffectivelyMuted();
   }
 
   unlock(): void {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || this.externalMuted) return;
     try {
       const ctx = this.ensureContext();
       if (ctx && ctx.state === 'suspended') {
@@ -211,7 +219,9 @@ class SoundService {
   }
 
   play(cue: SoundCue): void {
-    if (this.muted || this.sfxVolume <= 0.005 || typeof window === 'undefined') return;
+    if (this.isEffectivelyMuted() || this.sfxVolume <= 0.005 || typeof window === 'undefined') {
+      return;
+    }
 
     const nowMs = Date.now();
     const prev = this.lastPlayedAt.get(cue) ?? 0;
@@ -228,7 +238,6 @@ class SoundService {
       switch (cue) {
         // ---- Match & Turn Flow ----
         case 'gameStart':
-          // Crisp upbeat 4-note welcome chime (C5 -> E5 -> G5 -> C6)
           this.tone(523.25, 0.11, 'triangle', 0.12, 0);
           this.tone(659.25, 0.11, 'triangle', 0.12, 0.085);
           this.tone(783.99, 0.12, 'triangle', 0.13, 0.17);
@@ -236,52 +245,45 @@ class SoundService {
           break;
 
         case 'yourTurn':
-          // Gentle double bell nudge
           this.tone(587.33, 0.07, 'sine', 0.075, 0);
           this.tone(880.0, 0.12, 'sine', 0.08, 0.07);
           break;
 
         case 'passStart':
-          // Bright salary-collected lift (G5 -> C6)
           this.tone(783.99, 0.08, 'sine', 0.11, 0);
           this.tone(1046.5, 0.16, 'sine', 0.12, 0.075);
           break;
 
         // ---- Dice ----
         case 'diceRoll':
-          // Soft wooden dice tumble (filtered taps + subtle pitch bounce)
           this.noiseClick(0.032, 1600, 0.09, 0);
           this.tone(260, 0.035, 'triangle', 0.055, 0);
           this.noiseClick(0.03, 2100, 0.085, 0.065);
           this.tone(330, 0.035, 'triangle', 0.055, 0.065);
           this.noiseClick(0.032, 1850, 0.09, 0.135);
           this.tone(295, 0.04, 'triangle', 0.055, 0.135);
-          this.noiseClick(0.028, 2300, 0.075, 0.20);
+          this.noiseClick(0.028, 2300, 0.075, 0.2);
           break;
 
         case 'diceLand':
-          // Clean settle thud on board
           this.noiseClick(0.03, 950, 0.08, 0);
           this.glide(210, 145, 0.075, 'sine', 0.09, 0);
           break;
 
         // ---- Property & Buildings ----
         case 'buy':
-          // Crisp stamp + confident 2-note chord (E5 -> B5)
           this.noiseClick(0.025, 1300, 0.06, 0);
           this.tone(523.25, 0.09, 'triangle', 0.12, 0.01);
           this.tone(783.99, 0.17, 'sine', 0.13, 0.085);
           break;
 
         case 'houseBuild':
-          // Light wood tap + upward construction pop
           this.noiseClick(0.025, 1100, 0.07, 0);
-          this.tone(440.0, 0.065, 'triangle', 0.10, 0.01);
+          this.tone(440.0, 0.065, 'triangle', 0.1, 0.01);
           this.tone(659.25, 0.12, 'triangle', 0.11, 0.075);
           break;
 
         case 'hotelBuild':
-          // Grand 3-step upgrade chord
           this.noiseClick(0.025, 1200, 0.065, 0);
           this.tone(440.0, 0.075, 'triangle', 0.11, 0);
           this.tone(554.37, 0.075, 'triangle', 0.11, 0.075);
@@ -290,61 +292,52 @@ class SoundService {
           break;
 
         case 'buildingSell':
-          // Soft downward deconstruct tap
           this.tone(523.25, 0.065, 'triangle', 0.09, 0);
           this.tone(392.0, 0.11, 'triangle', 0.09, 0.065);
           break;
 
         // ---- Money, Rent & Tax ----
         case 'rentReceive':
-          // Bright crisp cash-in coin sparkle (A5 -> E6)
           this.tone(880.0, 0.08, 'sine', 0.11, 0);
           this.tone(1318.51, 0.18, 'sine', 0.12, 0.07);
           break;
 
         case 'rentPay':
         case 'rent':
-          // Polite soft downward coin-out (D4 -> A3)
-          this.tone(293.66, 0.09, 'triangle', 0.10, 0);
-          this.tone(220.0, 0.16, 'sine', 0.10, 0.085);
+          this.tone(293.66, 0.09, 'triangle', 0.1, 0);
+          this.tone(220.0, 0.16, 'sine', 0.1, 0.085);
           break;
 
         case 'taxPay':
-          // Crisp official downward double-note (E4 -> C4)
           this.tone(329.63, 0.08, 'triangle', 0.095, 0);
           this.tone(261.63, 0.14, 'triangle', 0.095, 0.09);
           break;
 
         case 'moneyReceive':
-          // Quick positive coin chime
           this.tone(659.25, 0.075, 'sine', 0.105, 0);
           this.tone(987.77, 0.14, 'sine', 0.11, 0.065);
           break;
 
         case 'moneyDeduct':
-          // Soft muted expense step
           this.tone(349.23, 0.075, 'sine', 0.09, 0);
           this.tone(261.63, 0.12, 'sine', 0.09, 0.07);
           break;
 
         // ---- Special Board Tiles ----
         case 'surpriseCard':
-          // Playful rising sparkle arpeggio (B4 -> E5 -> G#5 -> B5)
           this.tone(493.88, 0.06, 'sine', 0.095, 0);
-          this.tone(659.25, 0.065, 'sine', 0.10, 0.055);
+          this.tone(659.25, 0.065, 'sine', 0.1, 0.055);
           this.tone(830.61, 0.075, 'sine', 0.105, 0.11);
           this.tone(987.77, 0.16, 'sine', 0.105, 0.17);
           break;
 
         case 'treasuryCard':
-          // Warm golden chest open triad
-          this.tone(440.0, 0.09, 'triangle', 0.10, 0);
-          this.tone(554.37, 0.09, 'triangle', 0.10, 0.07);
+          this.tone(440.0, 0.09, 'triangle', 0.1, 0);
+          this.tone(554.37, 0.09, 'triangle', 0.1, 0.07);
           this.tone(659.25, 0.18, 'sine', 0.11, 0.14);
           break;
 
         case 'vacation':
-          // Light, breezy relaxing major-7 shimmer (C5 -> E5 -> B5 -> G5)
           this.tone(523.25, 0.14, 'sine', 0.095, 0);
           this.tone(659.25, 0.15, 'sine', 0.095, 0.085);
           this.tone(987.77, 0.17, 'sine', 0.09, 0.17);
@@ -353,7 +346,6 @@ class SoundService {
 
         // ---- Jail & Bail ----
         case 'jailEnter':
-          // Distinct dull metallic cell-door shut (no harsh buzz)
           this.noiseClick(0.055, 780, 0.11, 0);
           this.tone(185.0, 0.16, 'triangle', 0.11, 0);
           this.tone(130.81, 0.26, 'triangle', 0.12, 0.11);
@@ -362,16 +354,14 @@ class SoundService {
 
         case 'jailBail':
         case 'jailExit':
-          // Clean unlock click + bright upward freedom lift
           this.noiseClick(0.025, 2200, 0.07, 0);
-          this.tone(392.0, 0.075, 'sine', 0.10, 0.02);
+          this.tone(392.0, 0.075, 'sine', 0.1, 0.02);
           this.tone(493.88, 0.08, 'sine', 0.105, 0.09);
           this.tone(587.33, 0.17, 'sine', 0.115, 0.165);
           break;
 
         // ---- Mortgage, Debt & Bankruptcy ----
         case 'mortgage':
-          // Muted low lock-down cadence (A4 -> F4 -> D4)
           this.noiseClick(0.022, 900, 0.055, 0);
           this.tone(440.0, 0.075, 'sine', 0.09, 0);
           this.tone(349.23, 0.085, 'sine', 0.09, 0.075);
@@ -379,35 +369,30 @@ class SoundService {
           break;
 
         case 'unmortgage':
-          // Clean upward restore cadence (D4 -> F4 -> A4)
           this.tone(293.66, 0.07, 'sine', 0.09, 0);
           this.tone(349.23, 0.08, 'sine', 0.095, 0.07);
           this.tone(440.0, 0.15, 'sine', 0.105, 0.14);
           break;
 
         case 'debtEnter':
-          // Clear gentle double warning pulse (Bb3 -> A3)
           this.tone(233.08, 0.11, 'triangle', 0.11, 0);
           this.tone(220.0, 0.18, 'triangle', 0.115, 0.14);
           break;
 
         case 'bankrupt':
-          // Clear, somber 4-step defeat cadence (D4 -> C4 -> A3 -> F3)
           this.tone(293.66, 0.13, 'triangle', 0.11, 0);
           this.tone(261.63, 0.13, 'triangle', 0.11, 0.13);
           this.tone(220.0, 0.15, 'triangle', 0.11, 0.26);
-          this.glide(185.0, 146.83, 0.34, 'triangle', 0.115, 0.40);
+          this.glide(185.0, 146.83, 0.34, 'triangle', 0.115, 0.4);
           break;
 
         // ---- Trades & Auctions ----
         case 'tradePropose':
-          // Friendly inviting ping
           this.tone(493.88, 0.07, 'sine', 0.09, 0);
           this.tone(659.25, 0.12, 'sine', 0.095, 0.065);
           break;
 
         case 'tradeAccept':
-          // Happy crisp handshake confirmation (C5 -> E5 -> G5 -> C6)
           this.tone(523.25, 0.07, 'sine', 0.11, 0);
           this.tone(659.25, 0.075, 'sine', 0.11, 0.065);
           this.tone(783.99, 0.085, 'sine', 0.115, 0.13);
@@ -415,55 +400,47 @@ class SoundService {
           break;
 
         case 'tradeReject':
-          // Polite low muted decline (G3 -> Eb3)
           this.tone(246.94, 0.09, 'sine', 0.095, 0);
           this.tone(196.0, 0.16, 'sine', 0.095, 0.095);
           break;
 
         case 'auctionBid':
-          // Quick crisp gavel tick
           this.noiseClick(0.018, 2000, 0.055, 0);
           this.tone(659.25, 0.065, 'sine', 0.095, 0);
           break;
 
         case 'auctionWin':
-          // Gavel double-tap + winning triad
           this.noiseClick(0.024, 1500, 0.075, 0);
           this.noiseClick(0.024, 1500, 0.075, 0.075);
           this.tone(523.25, 0.08, 'triangle', 0.11, 0.09);
           this.tone(659.25, 0.09, 'triangle', 0.115, 0.165);
-          this.tone(783.99, 0.20, 'sine', 0.12, 0.24);
+          this.tone(783.99, 0.2, 'sine', 0.12, 0.24);
           break;
 
         // ---- Victory, Room & Error ----
         case 'victory':
-          // Celebratory warm fanfare
-          this.tone(523.25, 0.10, 'triangle', 0.12, 0);
-          this.tone(659.25, 0.10, 'triangle', 0.12, 0.095);
+          this.tone(523.25, 0.1, 'triangle', 0.12, 0);
+          this.tone(659.25, 0.1, 'triangle', 0.12, 0.095);
           this.tone(783.99, 0.11, 'triangle', 0.13, 0.19);
           this.tone(1046.5, 0.32, 'sine', 0.14, 0.295);
-          this.tone(1318.51, 0.34, 'sine', 0.10, 0.32);
+          this.tone(1318.51, 0.34, 'sine', 0.1, 0.32);
           break;
 
         case 'error':
-          // Soft low muted bonk
           this.glide(190, 145, 0.12, 'sine', 0.095, 0);
           break;
 
         case 'playerJoin':
-          // Light pop-in
           this.tone(523.25, 0.055, 'sine', 0.075, 0);
           this.tone(659.25, 0.085, 'sine', 0.08, 0.055);
           break;
 
         case 'playerLeave':
-          // Light pop-out
           this.tone(440.0, 0.06, 'sine', 0.07, 0);
           this.tone(329.63, 0.095, 'sine', 0.07, 0.06);
           break;
 
         case 'chatMessage':
-          // Crisp pleasant chat notification ping (G5 -> C6)
           this.tone(783.99, 0.065, 'sine', 0.12, 0);
           this.tone(1046.5, 0.12, 'sine', 0.13, 0.065);
           break;
@@ -471,6 +448,34 @@ class SoundService {
     } catch {
       // Never crash gameplay on audio failures
     }
+  }
+
+  private bindCrazyGamesMute(): void {
+    if (this.sdkMuteBound || typeof window === 'undefined') return;
+    this.sdkMuteBound = true;
+    subscribeCrazyGamesMute((forcedMuted) => {
+      if (this.externalMuted === forcedMuted) return;
+      this.externalMuted = forcedMuted;
+
+      if (forcedMuted) {
+        this.stopMusicLoop();
+        if (this.ctx && this.ctx.state === 'running') {
+          void this.ctx.suspend().catch(() => {
+            // Ignore audio suspend failures
+          });
+        }
+      } else {
+        if (!this.muted && this.ctx && this.ctx.state === 'suspended') {
+          void this.ctx.resume().catch(() => {
+            // Ignore resume before user gesture
+          });
+        }
+        this.updateMusicGainLive();
+        this.syncMusicLoop();
+      }
+
+      this.notify();
+    });
   }
 
   private bindAutoplayUnlock(): void {
@@ -535,7 +540,7 @@ class SoundService {
   }
 
   private computeMusicGain(): number {
-    if (this.muted || !this.musicEnabled || this.musicVolume <= 0.005) {
+    if (this.isEffectivelyMuted() || !this.musicEnabled || this.musicVolume <= 0.005) {
       return 0.0001;
     }
     return Math.max(0.0001, this.musicVolume * 0.055);
@@ -551,7 +556,7 @@ class SoundService {
   private syncMusicLoop(): void {
     if (typeof window === 'undefined') return;
     const shouldPlay =
-      !this.muted &&
+      !this.isEffectivelyMuted() &&
       this.musicEnabled &&
       this.musicVolume > 0.005 &&
       (typeof document === 'undefined' || !document.hidden);
@@ -575,7 +580,14 @@ class SoundService {
     this.updateMusicGainLive();
 
     const triggerPadChord = () => {
-      if (!this.ctx || this.muted || !this.musicEnabled || this.musicVolume <= 0.005) return;
+      if (
+        !this.ctx ||
+        this.isEffectivelyMuted() ||
+        !this.musicEnabled ||
+        this.musicVolume <= 0.005
+      ) {
+        return;
+      }
       if (this.ctx.state === 'suspended') return;
       const bus = this.ensureMusicBus(this.ctx);
       const chord = AMBIENT_CHORDS[this.chordIndex % AMBIENT_CHORDS.length]!;
