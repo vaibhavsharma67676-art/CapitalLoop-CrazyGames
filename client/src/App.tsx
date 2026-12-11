@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { ErrorBoundary } from './components/ErrorBoundary';
 import { ConnectionBanner } from './components/ConnectionBanner';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { ThemeCustomizer } from './components/ThemeCustomizer';
 import { ToastContainer } from './components/ToastContainer';
 import { useAuth } from './hooks/useAuth';
@@ -9,7 +9,7 @@ import { useTheme } from './hooks/useTheme';
 import { AboutLegalModal, type InfoModalTab } from './modals/AboutLegalModal';
 import { ModalShell } from './modals/ModalShell';
 import { RoomRouterPage } from './pages/RoomRouterPage';
-import { initCrazyGamesSdk, sdkLoadingStop } from './services/crazyGamesSdk';
+import { sdkLoadingStop } from './services/crazyGamesSdk';
 
 export function App() {
   const session = useGameSession();
@@ -19,15 +19,7 @@ export function App() {
   const [infoTab, setInfoTab] = useState<InfoModalTab | null>(null);
 
   useEffect(() => {
-    let active = true;
-    void initCrazyGamesSdk().finally(() => {
-      if (active) {
-        sdkLoadingStop();
-      }
-    });
-    return () => {
-      active = false;
-    };
+    sdkLoadingStop();
   }, []);
 
   return (
