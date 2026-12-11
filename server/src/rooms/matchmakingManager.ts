@@ -1,9 +1,11 @@
-import type {
-  GameSpeed,
-  MapId,
-  MatchmakingPreferences,
-  MatchmakingStatusPayload,
-  RoomSessionCredentials,
+import {
+  MIN_PLAYERS,
+  type BotDifficulty,
+  type GameSpeed,
+  type MapId,
+  type MatchmakingPreferences,
+  type MatchmakingStatusPayload,
+  type RoomSessionCredentials,
 } from '@capitalloop/shared';
 import type { RoomManager } from './roomManager';
 
@@ -47,19 +49,35 @@ export type EnqueueOutcome =
     };
 
 /**
- * Isolated public Quick Match queue.
- * - Matches players strictly by compatible (mapId, gameSpeed, targetPlayers).
+ * Isolated public Quick Match queue with CrazyGames Smart Auto-Bot Fill.
+ * - Matches real players strictly by compatible (mapId, gameSpeed, targetPlayers).
+ * - If seats remain open after `botFillDelayMs` (default 12s), auto-fills open seats with smart AI bots
+ *   so online players and QA reviewers never get stuck searching in an empty queue.
  * - Never exposes or interacts with PRIVATE rooms.
- * - Prevents duplicate queue entries and handles disconnects cleanly.
  */
 export class MatchmakingManager {
   private readonly entriesBySocket = new Map<string, QueueEntry>();
   private readonly buckets = new Map<string, string[]>();
+  private readonly bucketTimers = new Map<string, NodeJS.Timeout>();
+  private botFillDelayMs: number;
+  private botFillDifficulty: BotDifficulty = 'MEDIUM';
+  private onAutoMatched: ((match: MatchFormedResult) => void) | null = null;
 
   constructor(
     private readonly roomManager: RoomManager,
     private readonly enabled: boolean,
-  ) {}
+    botFillDelayMs = 12_000,
+  ) {
+    this.botFillDelayMs = Math.max(0, Math.floor(botFillDelayMs));
+  }
+
+  setBotFillDelayMs(delayMs: number): void {
+    this.botFillDelayMs = Math.max(0, Math.floor(delayMs));
+  }
+
+  setOnAutoMatched(handler: ((match: MatchFormedResult) => void) | null): void {
+    this.onAutoMatched = handler;
+  }
 
   isEnabled(): boolean {
     return this.enabled;
@@ -99,7 +117,7 @@ export class MatchmakingManager {
       };
     }
 
-    const targetPlayers = Math.max(2, Math.min(4, Math.floor(input.prefs.targetPlayers)));
+    const targetPlayers = Math.max(MIN_PLAYERS, Math.min(4, Math.floor(input.prefs.targetPlayers)));
     const bucketKey = `${input.prefs.mapId}:${input.prefs.gameSpeed}:${targetPlayers}`;
     const entry: QueueEntry = {
       socketId: input.socketId,
@@ -121,9 +139,13 @@ export class MatchmakingManager {
     this.buckets.set(bucketKey, bucket);
 
     if (bucket.length >= targetPlayers) {
+      this.clearBucketTimer(bucketKey);
+
       const matchedIds = bucket.splice(0, targetPlayers);
       if (bucket.length === 0) {
         this.buckets.delete(bucketKey);
+      } else {
+        this.scheduleBucketBotFill(bucketKey);
       }
 
       const matchedEntries: QueueEntry[] = [];
@@ -163,6 +185,8 @@ export class MatchmakingManager {
       };
     }
 
+    this.scheduleBucketBotFill(bucketKey);
+
     return {
       ok: true,
       matched: false,
@@ -184,12 +208,14 @@ export class MatchmakingManager {
     this.entriesBySocket.delete(socketId);
     const bucket = this.buckets.get(entry.bucketKey);
     if (!bucket) {
+      this.clearBucketTimer(entry.bucketKey);
       return { removed: true, affectedSocketIds: [] };
     }
 
     const filtered = bucket.filter((id) => id !== socketId);
     if (filtered.length === 0) {
       this.buckets.delete(entry.bucketKey);
+      this.clearBucketTimer(entry.bucketKey);
       return { removed: true, affectedSocketIds: [] };
     }
 
@@ -212,8 +238,94 @@ export class MatchmakingManager {
   }
 
   clearAll(): void {
+    for (const timer of this.bucketTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.bucketTimers.clear();
     this.entriesBySocket.clear();
     this.buckets.clear();
+  }
+
+  private scheduleBucketBotFill(bucketKey: string): void {
+    if (this.botFillDelayMs <= 0 || this.bucketTimers.has(bucketKey)) {
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      this.bucketTimers.delete(bucketKey);
+      this.fillBucketWithBots(bucketKey);
+    }, this.botFillDelayMs);
+    timer.unref();
+    this.bucketTimers.set(bucketKey, timer);
+  }
+
+  private clearBucketTimer(bucketKey: string): void {
+    const timer = this.bucketTimers.get(bucketKey);
+    if (timer) {
+      clearTimeout(timer);
+      this.bucketTimers.delete(bucketKey);
+    }
+  }
+
+  private fillBucketWithBots(bucketKey: string): void {
+    const bucket = this.buckets.get(bucketKey);
+    if (!bucket || bucket.length === 0) return;
+
+    const firstEntry = this.entriesBySocket.get(bucket[0]!);
+    if (!firstEntry) {
+      this.buckets.delete(bucketKey);
+      return;
+    }
+
+    const takeCount = Math.min(bucket.length, firstEntry.targetPlayers);
+    const matchedIds = bucket.splice(0, takeCount);
+    if (bucket.length === 0) {
+      this.buckets.delete(bucketKey);
+    } else {
+      this.scheduleBucketBotFill(bucketKey);
+    }
+
+    const matchedEntries: QueueEntry[] = [];
+    for (const sid of matchedIds) {
+      const found = this.entriesBySocket.get(sid);
+      this.entriesBySocket.delete(sid);
+      if (found) matchedEntries.push(found);
+    }
+
+    if (matchedEntries.length === 0) return;
+
+    const botsNeeded = Math.max(
+      firstEntry.targetPlayers - matchedEntries.length,
+      MIN_PLAYERS - matchedEntries.length,
+      0,
+    );
+
+    const created = this.roomManager.createPublicMatchRoom({
+      mapId: firstEntry.mapId,
+      gameSpeed: firstEntry.gameSpeed,
+      botCount: botsNeeded,
+      botDifficulty: this.botFillDifficulty,
+      seats: matchedEntries.map((m) => ({
+        nickname: m.nickname,
+        clientIp: m.clientIp,
+        socketId: m.socketId,
+        preferredColor: m.preferredColor,
+        preferredTokenEmoji: m.preferredTokenEmoji,
+        userId: m.userId,
+      })),
+    });
+
+    if (!created.ok) return;
+
+    const hostAssignment = created.data.assignments[0];
+    if (!hostAssignment) return;
+
+    this.onAutoMatched?.({
+      roomCode: created.data.roomCode,
+      hostPlayerId: hostAssignment.credentials.playerId,
+      hostSessionToken: hostAssignment.credentials.sessionToken,
+      assignments: created.data.assignments,
+    });
   }
 
   private buildStatusForEntry(entry: QueueEntry, queueSize: number): MatchmakingStatusPayload {
