@@ -25,6 +25,8 @@ export interface ServerConfig {
   idleGameTtlMs: number;
   finishedRoomTtlMs: number;
   matchmakingEnabled: boolean;
+  /** Delay before online matchmaking auto-fills remaining seats with smart AI bots (ms). */
+  matchmakingBotFillDelayMs: number;
   logLevel: LogLevel;
   clientDistPath: string;
   /** Optional PostgreSQL URL (Railway). Falls back to built-in SQLite when unset. */
@@ -84,6 +86,7 @@ export function loadServerConfig(overrides: Partial<ServerConfig> = {}): ServerC
     idleGameTtlMs: parseIntEnv('IDLE_GAME_TTL_MS', 43_200_000),
     finishedRoomTtlMs: parseIntEnv('FINISHED_ROOM_TTL_MS', 1_800_000),
     matchmakingEnabled: parseBoolEnv('MATCHMAKING_ENABLED', true),
+    matchmakingBotFillDelayMs: parseIntEnv('MATCHMAKING_BOT_FILL_DELAY_MS', 12_000),
     logLevel: parseLogLevel(process.env.LOG_LEVEL),
     clientDistPath: path.resolve(__dirname, '../../client/dist'),
     databaseUrl: process.env.DATABASE_URL,
