@@ -1,4 +1,4 @@
-import type { ClientToServerEvents, ServerToClientEvents, GameState } from '@capitalloop/shared';
+import type { ClientToServerEvents, GameState, ServerToClientEvents } from '@capitalloop/shared';
 import type { Server } from 'socket.io';
 import type { ServerConfig } from '../config';
 import type { GameController } from '../game/gameController';
@@ -9,7 +9,10 @@ import { SlidingWindowRateLimiter } from '../security/rateLimiter';
 import type { Logger } from '../services/logger';
 import { registerChatSocketHandlers } from './chatSocketHandlers';
 import { registerGameSocketHandlers } from './gameSocketHandlers';
-import { registerMatchmakingSocketHandlers } from './matchmakingSocketHandlers';
+import {
+  dispatchFormedQuickMatch,
+  registerMatchmakingSocketHandlers,
+} from './matchmakingSocketHandlers';
 import { registerRoomSocketHandlers } from './roomSocketHandlers';
 
 export function registerSocketHandlers(
@@ -47,15 +50,25 @@ export function registerSocketHandlers(
     onMatchConcluded: deps.onMatchConcluded,
   });
 
+  // Enable CrazyGames 12-second smart auto-bot fill for online matchmaking
+  matchmakingManager.setBotFillDelayMs(config.matchmakingBotFillDelayMs);
+  matchmakingManager.setOnAutoMatched((match) => {
+    const ok = dispatchFormedQuickMatch(io, roomManager, match);
+    if (ok) {
+      logger.info('Auto-filled online Quick Match with smart AI bots', {
+        roomCode: match.roomCode,
+        humans: match.assignments.length,
+      });
+    }
+  });
+
   io.on('connection', (socket) => {
     logger.debug('Socket connected', { socketId: socket.id });
 
-    // Bind the socket to the logged-in account (if any) for stats tracking.
     const cookieHeader = socket.handshake.headers.cookie;
     socket.data.userId = deps.resolveSocketUserId
       ? deps.resolveSocketUserId(typeof cookieHeader === 'string' ? cookieHeader : undefined)
       : null;
-
 
     registerRoomSocketHandlers(
       io,
@@ -102,5 +115,7 @@ export function registerSocketHandlers(
 
   return () => {
     clearInterval(pruneInterval);
+    matchmakingManager.setOnAutoMatched(null);
+    matchmakingManager.clearAll();
   };
 }
