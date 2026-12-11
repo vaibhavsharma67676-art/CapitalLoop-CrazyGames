@@ -1,11 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  fetchCurrentUser,
-  login as apiLogin,
-  logout as apiLogout,
-  signup as apiSignup,
-  type ClientUser,
-} from '../services/authApi';
+import { useCallback } from 'react';
+import type { ClientUser } from '../services/authApi';
 
 export interface AuthController {
   user: ClientUser | null;
@@ -17,50 +11,32 @@ export interface AuthController {
 }
 
 /**
- * Optional account session state. Guests never log in and everything
- * gameplay-related works without an account — this hook only powers the
- * account chip, profile page and leaderboard highlight.
+ * CrazyGames build runs strictly in instant Guest Play mode.
+ * Avoids unnecessary /api/auth/me requests and console 404s on static iframe hosting.
  */
 export function useAuth(): AuthController {
-  const [user, setUser] = useState<ClientUser | null>(null);
-  const [isAuthLoading, setIsAuthLoading] = useState(true);
-  const activeUserRef = useRef<ClientUser | null>(null);
-  activeUserRef.current = user;
-
-  const refreshUser = useCallback(async () => {
-    const res = await fetchCurrentUser();
-    setUser(res.ok && res.data ? res.data.user : null);
-    setIsAuthLoading(false);
+  const login = useCallback(async (): Promise<string | null> => {
+    return 'Guest play only on this version.';
   }, []);
 
-  useEffect(() => {
-    void refreshUser();
-  }, [refreshUser]);
-
-  const login = useCallback(
-    async (identifier: string, password: string): Promise<string | null> => {
-      const res = await apiLogin(identifier, password);
-      if (!res.ok || !res.data) return res.error ?? 'Login failed. Try again.';
-      setUser(res.data.user);
-      return null;
-    },
-    [],
-  );
-
-  const signup = useCallback(
-    async (username: string, email: string, password: string): Promise<string | null> => {
-      const res = await apiSignup(username, email, password);
-      if (!res.ok || !res.data) return res.error ?? 'Sign up failed. Try again.';
-      setUser(res.data.user);
-      return null;
-    },
-    [],
-  );
-
-  const logout = useCallback(async () => {
-    await apiLogout();
-    setUser(null);
+  const signup = useCallback(async (): Promise<string | null> => {
+    return 'Guest play only on this version.';
   }, []);
 
-  return { user, isAuthLoading, login, signup, logout, refreshUser };
+  const logout = useCallback(async (): Promise<void> => {
+    // No-op in guest mode
+  }, []);
+
+  const refreshUser = useCallback(async (): Promise<void> => {
+    // No-op in guest mode
+  }, []);
+
+  return {
+    user: null,
+    isAuthLoading: false,
+    login,
+    signup,
+    logout,
+    refreshUser,
+  };
 }
