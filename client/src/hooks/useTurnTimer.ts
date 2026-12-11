@@ -1,4 +1,8 @@
 import { useEffect, useState } from 'react';
+import {
+  isCrazyGamesAdRunning,
+  subscribeCrazyGamesAdPause,
+} from '../services/crazyGamesSdk';
 
 let serverClockOffsetMs = 0;
 
@@ -36,10 +40,20 @@ export function useCountdownSeconds(
   const [remaining, setRemaining] = useState<number | null>(() =>
     computeRemainingSeconds(deadlineAt),
   );
+  const [adPaused, setAdPaused] = useState<boolean>(() => isCrazyGamesAdRunning());
+
+  useEffect(() => {
+    return subscribeCrazyGamesAdPause(setAdPaused);
+  }, []);
 
   useEffect(() => {
     if (deadlineAt === null || !Number.isFinite(deadlineAt)) {
       setRemaining(null);
+      return;
+    }
+
+    // Freeze local countdown cleanly while a CrazyGames ad is playing
+    if (adPaused) {
       return;
     }
 
@@ -59,7 +73,7 @@ export function useCountdownSeconds(
       window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [deadlineAt]);
+  }, [deadlineAt, adPaused]);
 
   return remaining;
 }
