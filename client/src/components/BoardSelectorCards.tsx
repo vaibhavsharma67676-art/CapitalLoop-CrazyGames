@@ -26,7 +26,7 @@ function BoardPreviewIllustration({ map }: { map: BoardMapDefinition }) {
       aria-hidden="true"
     >
       <svg viewBox="0 0 120 68" className="board-card-preview-svg" fill="none">
-        {/* Stylized miniature Monopoly board perimeter */}
+        {/* Stylized miniature property board perimeter */}
         <rect
           x="10"
           y="6"
