@@ -51,6 +51,14 @@ import { CardDrawModal } from '../modals/CardDrawModal';
 import { JailModal } from '../modals/JailModal';
 import { ModalShell } from '../modals/ModalShell';
 import { TaxModal } from '../modals/TaxModal';
+import {
+  createCrazyGamesInviteLink,
+  isCrazyGamesAdRunning,
+  sdkGameplayStart,
+  sdkGameplayStop,
+  showMidgameAd,
+  subscribeCrazyGamesAdPause,
+} from '../services/crazyGamesSdk';
 import { soundService } from '../services/soundService';
 import type { ThemeMode } from '../types/theme';
 import type {
@@ -81,6 +89,34 @@ const PropertyDeedModal = lazy(() =>
 const TradeModal = lazy(() =>
   import('../modals/TradeModal').then((m) => ({ default: m.TradeModal })),
 );
+
+async function copyTextSafe(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback for restricted CrazyGames iframes
+    }
+  }
+
+  if (typeof document === 'undefined') return false;
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    textarea.style.pointerEvents = 'none';
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
 
 interface GameScreenProps {
   room: PrivateRoomSnapshot;
@@ -127,6 +163,8 @@ export function GameScreen({
   const [mobileTab, setMobileTab] = useState<MobileDrawerTab>('board');
   const [mobileZoomed, setMobileZoomed] = useState<boolean>(false);
   const [copied, setCopied] = useState(false);
+  const [leavingRoom, setLeavingRoom] = useState(false);
+  const [adPaused, setAdPaused] = useState<boolean>(() => isCrazyGamesAdRunning());
   const [dismissedJailTurn, setDismissedJailTurn] = useState<number>(-1);
   const [dismissedDebtSig, setDismissedDebtSig] = useState<string>('');
   const [unreadChatCount, setUnreadChatCount] = useState<number>(0);
@@ -138,6 +176,24 @@ export function GameScreen({
   const processedChatIdsRef = useRef<Set<string>>(
     new Set(room.chat.map((m) => m.id)),
   );
+
+  // Sync CrazyGames gameplayStart / gameplayStop cleanly (no spam on phase ticks)
+  const isMatchLive = gameState.phase !== 'GAME_OVER';
+  useEffect(() => {
+    if (isMatchLive) {
+      sdkGameplayStart();
+    } else {
+      sdkGameplayStop();
+    }
+    return () => {
+      sdkGameplayStop();
+    };
+  }, [isMatchLive]);
+
+  // Pause UI interactions while a CrazyGames ad is running
+  useEffect(() => {
+    return subscribeCrazyGamesAdPause(setAdPaused);
+  }, []);
 
   // Track incoming chat messages from other players: play notification sound & increment badge when not on Chat tab
   useEffect(() => {
@@ -186,7 +242,10 @@ export function GameScreen({
   const currentPlayer = gameState.players[currentPlayerId];
   const isMyTurn = currentPlayerId === myPlayerId;
   const activeDeadline = gameState.phase === 'GAME_OVER' ? null : gameState.turnDeadlineAt;
-  const inviteUrl = `${window.location.origin}/join/${room.roomCode}`;
+  const inviteUrl = useMemo(
+    () => createCrazyGamesInviteLink(room.roomCode),
+    [room.roomCode],
+  );
 
   const orderedPlayers = useMemo(() => {
     const list: PlayerGameState[] = [];
@@ -244,13 +303,26 @@ export function GameScreen({
   }, [gameState.phase]);
 
   const copyInvite = async () => {
-    try {
-      await navigator.clipboard.writeText(inviteUrl);
+    const freshLink = createCrazyGamesInviteLink(room.roomCode);
+    const ok = await copyTextSafe(freshLink);
+    if (ok) {
       setCopied(true);
-      onCopied('Invite URL copied!');
+      onCopied('CrazyGames invite link copied!');
       window.setTimeout(() => setCopied(false), 1800);
-    } catch {
+    } else {
       onCopied(`Room code: ${room.roomCode}`);
+    }
+  };
+
+  const handleLeaveMidMatch = async () => {
+    if (leavingRoom) return;
+    setLeavingRoom(true);
+    sdkGameplayStop();
+    try {
+      await showMidgameAd();
+      await onLeaveRoom();
+    } finally {
+      setLeavingRoom(false);
     }
   };
 
@@ -449,7 +521,7 @@ export function GameScreen({
         </div>
       )}
 
-      {/* LEFT RAIL: Brand Bar, Room Info, Room/Team Chat */}
+      {/* LEFT RAIL: Brand Bar, Room Info, Room/Team Quick Chat */}
       <aside
         className={`game-rail rail-left ${
           mobileTab === 'chat' || mobileTab === 'log' ? 'mobile-active' : 'mobile-hidden'
@@ -470,7 +542,7 @@ export function GameScreen({
             <button
               type="button"
               className="icon-btn"
-              title="About & Rules"
+              title="Rules & Info"
               onClick={() => onOpenInfo('rules')}
             >
               <InfoIcon size={14} />
@@ -485,13 +557,15 @@ export function GameScreen({
         <div className="panel-card" style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.78rem' }}>
             <span style={{ color: 'var(--text-secondary)', fontWeight: 700 }}>
-              {room.visibility === 'PUBLIC_MATCH' ? 'Play Online' : 'Share this game'}
+              {room.visibility === 'PUBLIC_MATCH' ? 'Play Online' : 'Invite Friends'}
             </span>
             <span className="badge-pill">{room.roomCode}</span>
           </div>
           {room.visibility !== 'PUBLIC_MATCH' && (
             <div className="invite-url-row">
-              <span className="invite-url-text">{inviteUrl}</span>
+              <span className="invite-url-text" title={inviteUrl}>
+                {inviteUrl}
+              </span>
               <button
                 type="button"
                 className={`btn btn-copy btn-xs ${copied ? 'is-copied' : ''}`}
@@ -515,9 +589,10 @@ export function GameScreen({
             <button
               type="button"
               className="btn btn-ghost btn-xs"
-              onClick={() => void onLeaveRoom()}
+              disabled={leavingRoom}
+              onClick={() => void handleLeaveMidMatch()}
             >
-              Leave
+              {leavingRoom ? 'Leaving...' : 'Leave'}
             </button>
           </div>
         </div>
@@ -732,6 +807,35 @@ export function GameScreen({
           );
         })}
       </nav>
+
+      {/* AD PAUSE OVERLAY (BLOCKS ACCIDENTAL INPUT WHILE CRAZYGAMES AD PLAYS) */}
+      {adPaused && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Game paused for advertisement"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 9999,
+            background: 'rgba(11, 7, 24, 0.84)',
+            backdropFilter: 'blur(8px)',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 10,
+            color: '#f8fafc',
+            textAlign: 'center',
+            padding: 20,
+          }}
+        >
+          <strong style={{ fontSize: '1.1rem', letterSpacing: '0.02em' }}>Game Paused</strong>
+          <span style={{ fontSize: '0.84rem', opacity: 0.78 }}>
+            Resuming automatically right after the ad finishes...
+          </span>
+        </div>
+      )}
 
       {/* ESSENTIAL INTERACTIVE MODALS */}
       <Suspense fallback={<div className="modal-lazy-fallback" />}>
