@@ -8,6 +8,10 @@ import './styles/animations.css';
 import './styles/pages.css';
 import './styles/premium-navy-theme.css';
 import { App } from './App';
+import { initCrazyGamesSdk, sdkLoadingStart } from './services/crazyGamesSdk';
+
+sdkLoadingStart();
+void initCrazyGamesSdk();
 
 const rootEl = document.getElementById('root');
 if (!rootEl) {
