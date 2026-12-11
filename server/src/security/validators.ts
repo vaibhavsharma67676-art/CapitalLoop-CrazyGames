@@ -18,6 +18,40 @@ const roomCodeRegex = new RegExp(`^[${ROOM_CODE_ALPHABET}]{${ROOM_CODE_LENGTH}}$
 const hexColorRegex = /^#[0-9a-fA-F]{6}$/;
 const controlCharsRegex = /[\u0000-\u001f\u007f]/;
 
+/**
+ * CrazyGames Moderation-Safe Quick Chat & Emoji Reactions whitelist.
+ * Server rejects arbitrary free-text messages so rooms stay 100% safe.
+ */
+export const ALLOWED_QUICK_CHAT_MESSAGES: readonly string[] = [
+  // Emoji Reactions
+  '👍',
+  '🔥',
+  '😂',
+  '😮',
+  '👏',
+  '😎',
+  '😭',
+  '🤝',
+  // General Quick Chat
+  'Good luck!',
+  'Nice move!',
+  'Great trade!',
+  "Let's trade!",
+  'Close one!',
+  'Big rent!',
+  'Well played!',
+  'Good game!',
+  'Oops!',
+  'Your turn!',
+  // Team Tactical Quick Chat
+  'Build that set!',
+  'Swap properties?',
+  'Save cash!',
+  'Great teamwork!',
+];
+
+const allowedQuickChatSet = new Set<string>(ALLOWED_QUICK_CHAT_MESSAGES);
+
 export const mapIdSchema = z
   .enum(['classic-metro', 'corporate-empire', 'luxury-empire', 'global-capitals'])
   .transform((val) => normalizeMapId(val));
@@ -89,7 +123,7 @@ export const kickPlayerSchema = authEnvelopeSchema.extend({
   targetPlayerId: z.string().min(3).max(64),
 });
 
-/** Section 17 — host assigns a player to a team (or clears assignment). */
+/** Host assigns a player to a team (or clears assignment). */
 export const assignTeamSchema = authEnvelopeSchema.extend({
   targetPlayerId: z.string().min(3).max(64),
   teamId: z.string().min(1).max(24).nullable(),
@@ -175,7 +209,6 @@ export const partialSettingsSchema = z
     gameSpeed: z.enum(['NORMAL', 'FAST']).optional(),
     doubleGoOnExactLand: z.boolean().optional(),
     collectRentInJail: z.boolean().optional(),
-    // CapitalLoop master update — Section 17 (team mode) & Section 15 (auto-remove).
     gameMode: z.enum(['INDIVIDUAL', 'TEAM']).optional(),
     autoRemoveMissedTurns: z
       .number()
@@ -200,7 +233,10 @@ export const chatSendSchema = authEnvelopeSchema.extend({
     .trim()
     .min(1, 'Message cannot be empty.')
     .max(CHAT_MAX_LENGTH)
-    .refine((v) => !controlCharsRegex.test(v), 'Message contains invalid control characters.'),
+    .refine((v) => !controlCharsRegex.test(v), 'Message contains invalid control characters.')
+    .refine((v) => allowedQuickChatSet.has(v), {
+      message: 'Only Quick Chat phrases and Emoji Reactions are allowed.',
+    }),
   channel: z.enum(['ALL', 'TEAM']).optional(),
 });
 
