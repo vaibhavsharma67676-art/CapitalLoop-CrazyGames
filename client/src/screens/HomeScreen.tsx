@@ -44,7 +44,10 @@ interface HomeScreenProps {
   onLogout: () => void;
   onCreateRoom: (
     nickname: string,
-    options?: { bots?: Array<{ difficulty: BotDifficulty; nickname?: string }> },
+    options?: {
+      bots?: Array<{ difficulty: BotDifficulty; nickname?: string }>;
+      autoStart?: boolean;
+    },
   ) => Promise<boolean>;
   onJoinRoom: (roomCode: string, nickname: string) => Promise<boolean>;
   onStartQuickMatch: (prefs: MatchmakingPreferences) => Promise<boolean>;
@@ -208,10 +211,18 @@ export function HomeScreen({
   const isSearching = matchmakingStatus?.status === 'SEARCHING';
   const isDark = themeMode === 'dark';
 
-  const handleCreateWithBots = async () => {
+  // 1-Click Instant Start directly onto the live game board
+  const handleQuickPlayBots = async () => {
     if (!validNickname || isBusy || !isConnected) return;
     const bots = Array.from({ length: botCount }).map(() => ({ difficulty: botDifficulty }));
-    await onCreateRoom(trimmedNickname, { bots });
+    await onCreateRoom(trimmedNickname, { bots, autoStart: true });
+  };
+
+  // Optional Custom Lobby flow for players who want to customize board/teams/house rules
+  const handleCustomLobbyBots = async () => {
+    if (!validNickname || isBusy || !isConnected) return;
+    const bots = Array.from({ length: botCount }).map(() => ({ difficulty: botDifficulty }));
+    await onCreateRoom(trimmedNickname, { bots, autoStart: false });
   };
 
   const handleStartMatch = async () => {
@@ -334,11 +345,11 @@ export function HomeScreen({
           width: '100%',
           maxWidth: 580,
           margin: '0 auto',
-          padding: '10px 16px 20px',
+          padding: '10px 16px 18px',
           display: 'flex',
           flexDirection: 'column',
           justifyContent: 'center',
-          gap: 14,
+          gap: 12,
         }}
       >
         <div style={{ textAlign: 'center', padding: '0 4px' }}>
@@ -360,12 +371,12 @@ export function HomeScreen({
           </h1>
           <p
             style={{
-              margin: '6px 0 0',
-              fontSize: '0.88rem',
+              margin: '5px 0 0',
+              fontSize: '0.86rem',
               opacity: 0.82,
             }}
           >
-            3D Property-Trading Board Game · Smart AI Bots, Online Matches &amp; 2v2 Teams
+            Property-Trading Board Game · Smart AI Bots, Online Matches &amp; 2v2 Teams
           </p>
         </div>
 
@@ -375,7 +386,7 @@ export function HomeScreen({
           aria-label="Play CapitalLoop"
           className="panel-card tw-play-card"
           style={{
-            padding: '18px 16px',
+            padding: '16px 16px',
             borderRadius: 20,
             background: isDark ? 'rgba(18, 12, 38, 0.82)' : undefined,
             border: isDark ? '1px solid rgba(167, 139, 250, 0.28)' : undefined,
@@ -383,12 +394,12 @@ export function HomeScreen({
             boxShadow: isDark ? '0 20px 50px rgba(0, 0, 0, 0.45)' : undefined,
             display: 'flex',
             flexDirection: 'column',
-            gap: 14,
+            gap: 12,
           }}
         >
           {/* GUEST NICKNAME + RECONNECT */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
               <label className="setting-label" htmlFor="home-nickname">
                 Guest Nickname
               </label>
@@ -412,13 +423,13 @@ export function HomeScreen({
                 onClick={() => void onReconnect(savedReconnectCreds)}
                 style={{
                   width: '100%',
-                  padding: '10px 14px',
+                  padding: '9px 14px',
                   borderRadius: 12,
                   border: '1px solid rgba(34, 211, 238, 0.45)',
                   background: 'rgba(6, 182, 212, 0.16)',
                   color: '#67e8f9',
                   fontWeight: 700,
-                  fontSize: '0.86rem',
+                  fontSize: '0.84rem',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -504,12 +515,12 @@ export function HomeScreen({
             </button>
           </div>
 
-          {/* MODE 1: PLAY VS BOTS (INSTANT PLAY) */}
+          {/* MODE 1: PLAY VS BOTS (1-CLICK INSTANT START) */}
           {mode === 'bots' && (
-            <div className="tw-mode-panel" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div className="tw-mode-panel" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <div className="tw-two-col">
                 <div>
-                  <label className="setting-label" htmlFor="bot-count" style={{ display: 'block', marginBottom: 6 }}>
+                  <label className="setting-label" htmlFor="bot-count" style={{ display: 'block', marginBottom: 5 }}>
                     AI Opponents
                   </label>
                   <select
@@ -527,7 +538,7 @@ export function HomeScreen({
                 </div>
 
                 <div>
-                  <label className="setting-label" htmlFor="bot-diff" style={{ display: 'block', marginBottom: 6 }}>
+                  <label className="setting-label" htmlFor="bot-diff" style={{ display: 'block', marginBottom: 5 }}>
                     Difficulty
                   </label>
                   <select
@@ -548,10 +559,10 @@ export function HomeScreen({
               <button
                 type="button"
                 disabled={!validNickname || isBusy || !isConnected}
-                onClick={() => void handleCreateWithBots()}
+                onClick={() => void handleQuickPlayBots()}
                 style={{
                   width: '100%',
-                  padding: '14px 20px',
+                  padding: '13px 20px',
                   borderRadius: 14,
                   border: '1px solid rgba(196, 181, 253, 0.45)',
                   background: 'linear-gradient(135deg, #7c3aed 0%, #06b6d4 100%)',
@@ -568,15 +579,30 @@ export function HomeScreen({
                 }}
               >
                 <IconBot size={18} />
-                <span>{isBusy ? 'Creating Match...' : 'Play vs Bots'}</span>
+                <span>{isBusy ? 'Starting Match...' : 'Play Now vs Bots'}</span>
                 <IconArrowRight size={16} />
+              </button>
+
+              <button
+                type="button"
+                className="tw-btn-ghost-pill"
+                disabled={!validNickname || isBusy || !isConnected}
+                onClick={() => void handleCustomLobbyBots()}
+                style={{
+                  width: '100%',
+                  padding: '8px 14px',
+                  fontSize: '0.8rem',
+                  opacity: !validNickname || isBusy || !isConnected ? 0.5 : 0.9,
+                }}
+              >
+                Customize Board, Rules &amp; 2v2 Teams
               </button>
             </div>
           )}
 
           {/* MODE 2: PLAY ONLINE (AUTO-BOT FILL READY) */}
           {mode === 'match' && (
-            <div className="tw-mode-panel" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div className="tw-mode-panel" style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
               {!publicConfig.matchmakingEnabled ? (
                 <div className="tw-searching-box">
                   <p className="tw-helper-note">
@@ -607,7 +633,7 @@ export function HomeScreen({
               ) : (
                 <>
                   <div>
-                    <span className="setting-label" style={{ display: 'block', marginBottom: 8 }}>
+                    <span className="setting-label" style={{ display: 'block', marginBottom: 7 }}>
                       Select Board
                     </span>
                     <BoardSelectorCards
@@ -619,7 +645,7 @@ export function HomeScreen({
 
                   <div className="tw-two-col">
                     <div>
-                      <label className="setting-label" htmlFor="mm-players" style={{ display: 'block', marginBottom: 6 }}>
+                      <label className="setting-label" htmlFor="mm-players" style={{ display: 'block', marginBottom: 5 }}>
                         Players
                       </label>
                       <select
@@ -634,7 +660,7 @@ export function HomeScreen({
                       </select>
                     </div>
                     <div>
-                      <label className="setting-label" htmlFor="mm-speed" style={{ display: 'block', marginBottom: 6 }}>
+                      <label className="setting-label" htmlFor="mm-speed" style={{ display: 'block', marginBottom: 5 }}>
                         Game Speed
                       </label>
                       <select
@@ -655,7 +681,7 @@ export function HomeScreen({
                     onClick={() => void handleStartMatch()}
                     style={{
                       width: '100%',
-                      padding: '14px 20px',
+                      padding: '13px 20px',
                       borderRadius: 14,
                       border: '1px solid rgba(251, 191, 36, 0.45)',
                       background: 'linear-gradient(135deg, #f59e0b 0%, #ea580c 100%)',
@@ -682,14 +708,14 @@ export function HomeScreen({
 
           {/* MODE 3: PRIVATE FRIENDS ROOM */}
           {mode === 'friends' && (
-            <div className="tw-mode-panel" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div className="tw-mode-panel" style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
               <button
                 type="button"
                 disabled={!validNickname || isBusy || !isConnected}
                 onClick={() => void handleCreatePrivate()}
                 style={{
                   width: '100%',
-                  padding: '14px 20px',
+                  padding: '13px 20px',
                   borderRadius: 14,
                   border: '1px solid rgba(52, 211, 153, 0.45)',
                   background: 'linear-gradient(135deg, #10b981 0%, #0891b2 100%)',
@@ -741,26 +767,65 @@ export function HomeScreen({
           )}
         </section>
 
-        {/* COMPACT QUICK HIGHLIGHTS BAR */}
+        {/* NON-BLOCKING PRIVACY & RULES INFO BAR */}
         <div
           style={{
             display: 'flex',
             flexWrap: 'wrap',
+            alignItems: 'center',
             justifyContent: 'center',
-            gap: 8,
-            fontSize: '0.75rem',
+            gap: 10,
+            fontSize: '0.74rem',
             opacity: 0.78,
           }}
         >
-          <span style={{ padding: '4px 10px', borderRadius: 999, background: 'rgba(139, 92, 246, 0.14)', border: '1px solid rgba(167, 139, 250, 0.25)' }}>
-            3 Unique Boards
-          </span>
-          <span style={{ padding: '4px 10px', borderRadius: 999, background: 'rgba(6, 182, 212, 0.14)', border: '1px solid rgba(34, 211, 238, 0.25)' }}>
-            2v2 Team Mode
-          </span>
-          <span style={{ padding: '4px 10px', borderRadius: 999, background: 'rgba(245, 158, 11, 0.14)', border: '1px solid rgba(251, 191, 36, 0.25)' }}>
-            Fair Server Dice
-          </span>
+          <span>Instant Guest Play · Fair Server Dice</span>
+          <span aria-hidden="true">•</span>
+          <button
+            type="button"
+            onClick={() => onOpenInfo('rules')}
+            style={{
+              background: 'none',
+              border: 'none',
+              padding: 0,
+              color: 'inherit',
+              textDecoration: 'underline',
+              cursor: 'pointer',
+              fontSize: 'inherit',
+            }}
+          >
+            Rules
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenInfo('privacy')}
+            style={{
+              background: 'none',
+              border: 'none',
+              padding: 0,
+              color: 'inherit',
+              textDecoration: 'underline',
+              cursor: 'pointer',
+              fontSize: 'inherit',
+            }}
+          >
+            Privacy
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenInfo('terms')}
+            style={{
+              background: 'none',
+              border: 'none',
+              padding: 0,
+              color: 'inherit',
+              textDecoration: 'underline',
+              cursor: 'pointer',
+              fontSize: 'inherit',
+            }}
+          >
+            Terms
+          </button>
         </div>
       </main>
     </div>
