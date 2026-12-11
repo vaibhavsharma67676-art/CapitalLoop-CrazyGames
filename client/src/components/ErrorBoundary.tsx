@@ -31,28 +31,63 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   };
 
   private handleResetHome = () => {
-    window.history.replaceState({}, '', '/');
+    // Keep current nested iframe path intact (never rewrite to '/')
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('room');
+      url.searchParams.delete('roomId');
+      url.searchParams.delete('code');
+      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+    } catch {
+      // Fallback to simple reload in restricted iframes
+    }
     window.location.reload();
   };
 
   override render() {
     if (this.state.hasError) {
       return (
-        <div className="home-screen" role="alert">
-          <div className="panel-card home-card" style={{ maxWidth: 440, textAlign: 'center' }}>
-            <h2 style={{ margin: 0, fontSize: '1.35rem' }}>CAPITALLOOP Recovered From an Error</h2>
-            <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: '0.88rem', lineHeight: 1.5 }}>
+        <div
+          style={{
+            minHeight: '100dvh',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 20,
+            background: '#0b0718',
+            color: '#f8fafc',
+          }}
+        >
+          <div
+            className="panel-card"
+            style={{
+              maxWidth: 420,
+              width: '100%',
+              padding: 22,
+              textAlign: 'center',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 12,
+            }}
+          >
+            <h2 style={{ margin: 0, fontSize: '1.2rem' }}>CAPITALLOOP Recovered From an Error</h2>
+            <p style={{ margin: 0, fontSize: '0.84rem', color: '#fb7185' }}>
               {this.state.errorMessage}
             </p>
-            <p style={{ margin: 0, color: 'var(--text-muted)', fontSize: '0.78rem' }}>
-              Your active multiplayer match stays safe on the server. Reload to reconnect automatically.
+            <p style={{ margin: 0, fontSize: '0.82rem', opacity: 0.8 }}>
+              Your active multiplayer match stays safe on the server. Reload to reconnect
+              automatically.
             </p>
-            <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'center', marginTop: 4 }}>
               <button type="button" className="btn btn-primary btn-sm" onClick={this.handleReload}>
                 Reload &amp; Reconnect
               </button>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={this.handleResetHome}>
-                Back to Home
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={this.handleResetHome}
+              >
+                Back to Menu
               </button>
             </div>
           </div>
