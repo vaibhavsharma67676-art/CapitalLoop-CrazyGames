@@ -14,6 +14,7 @@ import {
   type SocketAck,
 } from '@capitalloop/shared';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { getCrazyGamesInviteRoomCode } from '../services/crazyGamesSdk';
 import {
   DEFAULT_PUBLIC_CONFIG,
   fetchPublicConfig,
@@ -40,6 +41,29 @@ import type {
 } from '../types/ui';
 import { syncServerClock } from './useTurnTimer';
 
+/**
+ * Safely clears room invite query params without ever altering window.location.pathname
+ * (required for nested iframe hosting on CrazyGames).
+ */
+function clearInviteQueryParamSafely(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const url = new URL(window.location.href);
+    let changed = false;
+    for (const key of ['room', 'roomId', 'code']) {
+      if (url.searchParams.has(key)) {
+        url.searchParams.delete(key);
+        changed = true;
+      }
+    }
+    if (changed) {
+      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+    }
+  } catch {
+    // Ignore history restrictions in sandboxed iframes
+  }
+}
+
 export interface GameSessionController {
   isConnected: boolean;
   isBusy: boolean;
@@ -62,6 +86,7 @@ export interface GameSessionController {
       preferredColor?: string;
       preferredTokenEmoji?: string;
       bots?: Array<{ difficulty: BotDifficulty; nickname?: string }>;
+      autoStart?: boolean;
     },
   ) => Promise<boolean>;
   joinPrivateRoom: (
@@ -78,7 +103,7 @@ export interface GameSessionController {
   updateSettings: (settings: PartialGameSettings) => Promise<void>;
   toggleLock: (isLocked: boolean) => Promise<void>;
   kickPlayer: (targetPlayerId: string) => Promise<void>;
-  /** Section 17 — host assigns a player to a team (TEAM mode only). */
+  /** Host assigns a player to a team (TEAM mode only). */
   assignTeam: (targetPlayerId: string, teamId: string | null) => Promise<void>;
   addBot: (difficulty: BotDifficulty, nickname?: string) => Promise<boolean>;
   removeBot: (botId: string) => Promise<boolean>;
@@ -466,8 +491,7 @@ export function useGameSession(): GameSessionController {
       prevPlayerCountRef.current = snapshot.players.length;
       prevRoomStatusRef.current = snapshot.status;
 
-      // Preserve locally received private TEAM chat messages belonging to our current team,
-      // because room-wide `room:state` broadcasts intentionally strip private TEAM messages.
+      // Preserve locally received private TEAM chat messages belonging to our current team
       const myId = credsRef.current?.playerId;
       setRoom((prev) => {
         if (!prev || prev.roomCode !== snapshot.roomCode || !myId) {
@@ -548,9 +572,7 @@ export function useGameSession(): GameSessionController {
       prevRoomStatusRef.current = null;
       soundService.play('error');
       pushToast('error', payload.reason);
-      if (window.location.pathname !== '/') {
-        window.history.replaceState({}, '', '/');
-      }
+      clearInviteQueryParamSafely();
     };
 
     const onRoomError = (payload: { code: string; error: string }) => {
@@ -578,7 +600,6 @@ export function useGameSession(): GameSessionController {
       prevPlayerCountRef.current = payload.room.players.length;
       prevRoomStatusRef.current = payload.room.status;
       setRoom(payload.room);
-      window.history.replaceState({}, '', `/room/${payload.credentials.roomCode}`);
       soundService.play(payload.room.status === 'IN_GAME' ? 'gameStart' : 'playerJoin');
       pushToast(
         'success',
@@ -619,8 +640,18 @@ export function useGameSession(): GameSessionController {
     socket,
   ]);
 
+  // Auto-reconnect if player opens an invite link for a room they already belong to
   useEffect(() => {
-    const match = window.location.pathname.match(/^\/(?:room|join)\/([A-Za-z0-9]{5})$/i);
+    const inviteCode = getCrazyGamesInviteRoomCode();
+    if (inviteCode) {
+      const existing = loadRoomCredentials(inviteCode);
+      if (existing && !credsRef.current) {
+        void reconnectRoom(existing);
+        return;
+      }
+    }
+
+    const match = window.location.pathname.match(/\/(?:room|join)\/([A-Za-z0-9]{5})$/i);
     if (match && match[1]) {
       const existing = loadRoomCredentials(match[1].toUpperCase());
       if (existing && !credsRef.current) {
@@ -636,12 +667,15 @@ export function useGameSession(): GameSessionController {
         preferredColor?: string;
         preferredTokenEmoji?: string;
         bots?: Array<{ difficulty: BotDifficulty; nickname?: string }>;
+        autoStart?: boolean;
       },
     ): Promise<boolean> => {
       setIsBusy(true);
       saveNickname(nickname.trim());
       const preferredTokenEmoji = options?.preferredTokenEmoji ?? loadTokenEmoji() ?? undefined;
       const preferredColor = options?.preferredColor ?? loadTokenColor() ?? undefined;
+      const shouldAutoStart = Boolean(options?.autoStart && options?.bots && options.bots.length > 0);
+
       return new Promise<boolean>((resolve) => {
         socket.emit(
           'room:create',
@@ -652,13 +686,14 @@ export function useGameSession(): GameSessionController {
             bots: options?.bots,
           },
           (res) => {
-            setIsBusy(false);
             if (!res.ok) {
+              setIsBusy(false);
               soundService.play('error');
               pushToast('error', res.error);
               resolve(false);
               return;
             }
+
             syncServerClock(res.data.room.serverNow);
             saveRoomCredentials(res.data.credentials);
             setCredentials(res.data.credentials);
@@ -667,7 +702,28 @@ export function useGameSession(): GameSessionController {
             prevPlayerCountRef.current = res.data.room.players.length;
             prevRoomStatusRef.current = res.data.room.status;
             setRoom(res.data.room);
-            window.history.replaceState({}, '', `/room/${res.data.credentials.roomCode}`);
+
+            if (shouldAutoStart) {
+              socket.emit(
+                'room:startGame',
+                {
+                  roomCode: res.data.credentials.roomCode,
+                  playerId: res.data.credentials.playerId,
+                  sessionToken: res.data.credentials.sessionToken,
+                },
+                (startRes) => {
+                  setIsBusy(false);
+                  if (!startRes.ok) {
+                    soundService.play('error');
+                    pushToast('error', startRes.error);
+                  }
+                  resolve(true);
+                },
+              );
+              return;
+            }
+
+            setIsBusy(false);
             soundService.play('playerJoin');
             pushToast('success', `Room ${res.data.credentials.roomCode} created.`);
             resolve(true);
@@ -689,7 +745,6 @@ export function useGameSession(): GameSessionController {
       if (existing) {
         const reconnected = await reconnectRoom(existing);
         if (reconnected) {
-          window.history.replaceState({}, '', `/room/${normalized}`);
           return true;
         }
       }
@@ -723,7 +778,6 @@ export function useGameSession(): GameSessionController {
             prevPlayerCountRef.current = res.data.room.players.length;
             prevRoomStatusRef.current = res.data.room.status;
             setRoom(res.data.room);
-            window.history.replaceState({}, '', `/room/${res.data.credentials.roomCode}`);
             soundService.play('playerJoin');
             pushToast('success', `Joined room ${res.data.credentials.roomCode}.`);
             resolve(true);
@@ -817,7 +871,7 @@ export function useGameSession(): GameSessionController {
         clearScheduledSounds();
         prevPlayerCountRef.current = null;
         prevRoomStatusRef.current = null;
-        window.history.replaceState({}, '', '/');
+        clearInviteQueryParamSafely();
         resolve();
       });
     });
