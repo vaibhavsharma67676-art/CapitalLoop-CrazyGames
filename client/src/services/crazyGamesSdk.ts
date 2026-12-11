@@ -22,6 +22,7 @@ interface CrazyGamesSdkV3 {
   environment?: 'crazygames' | 'local' | 'disabled' | string;
   init: () => Promise<void>;
   game?: {
+    isInstantMultiplayer?: boolean;
     loadingStart?: () => void;
     loadingStop?: () => void;
     gameplayStart?: () => void;
@@ -50,13 +51,17 @@ declare global {
 let initPromise: Promise<boolean> | null = null;
 let sdkInitialized = false;
 let isLoadingActive = false;
+let loadingRequestedBeforeInit = false;
+let loadingStoppedBeforeInit = false;
 let isGameplayActive = false;
 let adInProgress = false;
 let portalMuted = false;
 let adMuted = false;
+let chatDisabled = false;
 
 const muteListeners = new Set<BooleanListener>();
 const adPauseListeners = new Set<BooleanListener>();
+const chatDisabledListeners = new Set<BooleanListener>();
 
 function getRawSdk(): CrazyGamesSdkV3 | null {
   if (typeof window === 'undefined') {
@@ -86,6 +91,16 @@ function emitAdPauseState(paused: boolean): void {
   }
 }
 
+function emitChatDisabledState(): void {
+  for (const listener of chatDisabledListeners) {
+    try {
+      listener(chatDisabled);
+    } catch (err) {
+      console.warn('[CrazyGamesSDK] Chat setting listener error:', err);
+    }
+  }
+}
+
 export function isCrazyGamesForcedMuted(): boolean {
   return portalMuted || adMuted;
 }
@@ -96,7 +111,15 @@ export function isCrazyGamesAdRunning(): boolean {
 
 export function isCrazyGamesChatDisabled(): boolean {
   const sdk = getRawSdk();
-  return Boolean(sdk?.game?.settings?.disableChat);
+  if (sdkInitialized && typeof sdk?.game?.settings?.disableChat === 'boolean') {
+    return sdk.game.settings.disableChat;
+  }
+  return chatDisabled;
+}
+
+export function isCrazyGamesInstantMultiplayer(): boolean {
+  const sdk = getRawSdk();
+  return Boolean(sdkInitialized && sdk?.game?.isInstantMultiplayer);
 }
 
 export function subscribeCrazyGamesMute(listener: BooleanListener): () => void {
@@ -112,6 +135,14 @@ export function subscribeCrazyGamesAdPause(listener: BooleanListener): () => voi
   listener(adInProgress);
   return () => {
     adPauseListeners.delete(listener);
+  };
+}
+
+export function subscribeCrazyGamesChatDisabled(listener: BooleanListener): () => void {
+  chatDisabledListeners.add(listener);
+  listener(isCrazyGamesChatDisabled());
+  return () => {
+    chatDisabledListeners.delete(listener);
   };
 }
 
@@ -133,9 +164,15 @@ export async function initCrazyGamesSdk(): Promise<boolean> {
       await sdk.init();
       sdkInitialized = true;
 
-      if (sdk.game?.settings && typeof sdk.game.settings.muteAudio === 'boolean') {
-        portalMuted = sdk.game.settings.muteAudio;
-        emitMuteState();
+      if (sdk.game?.settings) {
+        if (typeof sdk.game.settings.muteAudio === 'boolean') {
+          portalMuted = sdk.game.settings.muteAudio;
+          emitMuteState();
+        }
+        if (typeof sdk.game.settings.disableChat === 'boolean') {
+          chatDisabled = sdk.game.settings.disableChat;
+          emitChatDisabledState();
+        }
       }
 
       if (typeof sdk.game?.addSettingsChangeListener === 'function') {
@@ -143,8 +180,28 @@ export async function initCrazyGamesSdk(): Promise<boolean> {
           if (key === 'muteAudio') {
             portalMuted = Boolean(value);
             emitMuteState();
+          } else if (key === 'disableChat') {
+            chatDisabled = Boolean(value);
+            emitChatDisabledState();
           }
         });
+      }
+
+      // Replay queued loading lifecycle strictly AFTER sdk.init() resolves
+      if (loadingRequestedBeforeInit) {
+        loadingRequestedBeforeInit = false;
+        try {
+          sdk.game?.loadingStart?.();
+          isLoadingActive = true;
+          if (loadingStoppedBeforeInit) {
+            loadingStoppedBeforeInit = false;
+            sdk.game?.loadingStop?.();
+            isLoadingActive = false;
+          }
+        } catch (err) {
+          console.warn('[CrazyGamesSDK] Deferred loading lifecycle error:', err);
+          isLoadingActive = false;
+        }
       }
 
       return true;
@@ -159,6 +216,12 @@ export async function initCrazyGamesSdk(): Promise<boolean> {
 
 export function sdkLoadingStart(): void {
   if (isLoadingActive) return;
+  if (!sdkInitialized) {
+    loadingRequestedBeforeInit = true;
+    loadingStoppedBeforeInit = false;
+    return;
+  }
+
   const sdk = getRawSdk();
   try {
     sdk?.game?.loadingStart?.();
@@ -169,6 +232,13 @@ export function sdkLoadingStart(): void {
 }
 
 export function sdkLoadingStop(): void {
+  if (!sdkInitialized) {
+    if (loadingRequestedBeforeInit) {
+      loadingStoppedBeforeInit = true;
+    }
+    return;
+  }
+
   if (!isLoadingActive) return;
   const sdk = getRawSdk();
   try {
@@ -181,7 +251,7 @@ export function sdkLoadingStop(): void {
 }
 
 export function sdkGameplayStart(): void {
-  if (isGameplayActive || adInProgress) return;
+  if (!sdkInitialized || isGameplayActive || adInProgress) return;
   const sdk = getRawSdk();
   try {
     sdk?.game?.gameplayStart?.();
@@ -204,6 +274,7 @@ export function sdkGameplayStop(): void {
 }
 
 export function sdkHappytime(): void {
+  if (!sdkInitialized) return;
   const sdk = getRawSdk();
   try {
     sdk?.game?.happytime?.();
@@ -293,10 +364,17 @@ export async function requestCrazyGamesAd(type: CrazyAdType): Promise<CrazyAdRes
     return { completed: false, error: 'An ad is already playing.' };
   }
 
+  // Block game UI interaction immediately when an ad is requested (CrazyGames Ads Policy)
+  adInProgress = true;
+  emitAdPauseState(true);
+
   await initCrazyGamesSdk();
   const sdk = getRawSdk();
 
   if (!sdkInitialized || typeof sdk?.ad?.requestAd !== 'function') {
+    adInProgress = false;
+    emitAdPauseState(false);
+
     if (import.meta.env.DEV) {
       return { completed: true };
     }
@@ -330,17 +408,15 @@ export async function requestCrazyGamesAd(type: CrazyAdType): Promise<CrazyAdRes
       finalize({ completed: false, error: 'Ad request timed out.' });
     }, 90000);
 
-    adInProgress = true;
-
     try {
       sdk.ad?.requestAd(type, {
         adStarted: () => {
           if (wasGameplayActive) {
             sdkGameplayStop();
           }
+          // Mute game audio strictly when ad playback actually begins
           adMuted = true;
           emitMuteState();
-          emitAdPauseState(true);
         },
         adFinished: () => {
           finalize({ completed: true });
