@@ -3,7 +3,13 @@ import {
   TEAM_COLOR_PRESETS,
   type ClientGameState,
 } from '@capitalloop/shared';
+import { useEffect, useState } from 'react';
 import { CrownIcon } from '../assets/icons';
+import {
+  sdkGameplayStop,
+  sdkHappytime,
+  showMidgameAd,
+} from '../services/crazyGamesSdk';
 import { ModalShell } from './ModalShell';
 
 interface GameOverModalProps {
@@ -29,6 +35,36 @@ export function GameOverModal({
   onReturnToLobby,
   onLeaveRoom,
 }: GameOverModalProps) {
+  const [pendingAction, setPendingAction] = useState<'lobby' | 'leave' | null>(null);
+
+  // Notify CrazyGames SDK that active gameplay ended & trigger happytime celebration
+  useEffect(() => {
+    sdkGameplayStop();
+    sdkHappytime();
+  }, []);
+
+  const handleReturnToLobby = async () => {
+    if (pendingAction) return;
+    setPendingAction('lobby');
+    try {
+      await showMidgameAd();
+      await onReturnToLobby();
+    } finally {
+      setPendingAction(null);
+    }
+  };
+
+  const handleLeaveRoom = async () => {
+    if (pendingAction) return;
+    setPendingAction('leave');
+    try {
+      await showMidgameAd();
+      await onLeaveRoom();
+    } finally {
+      setPendingAction(null);
+    }
+  };
+
   const winner = gameState.winnerId ? gameState.players[gameState.winnerId] : undefined;
   const isTeamVictory =
     gameState.settings.gameMode === 'TEAM' && Boolean(gameState.winnerTeamId);
@@ -50,9 +86,10 @@ export function GameOverModal({
         style={{
           padding: 18,
           borderRadius: 14,
-          background: isTeamVictory && winningTeam
-            ? `linear-gradient(135deg, ${winningTeam.color}28, rgba(16, 185, 129, 0.16))`
-            : 'linear-gradient(135deg, rgba(59, 130, 246, 0.24), rgba(16, 185, 129, 0.18))',
+          background:
+            isTeamVictory && winningTeam
+              ? `linear-gradient(135deg, ${winningTeam.color}28, rgba(16, 185, 129, 0.16))`
+              : 'linear-gradient(135deg, rgba(124, 58, 237, 0.26), rgba(6, 182, 212, 0.18))',
           border: `1.5px solid ${winningTeam?.color ?? 'var(--border-strong)'}`,
           textAlign: 'center',
           display: 'flex',
@@ -173,12 +210,22 @@ export function GameOverModal({
       </table>
 
       <div className="modal-actions" style={{ justifyContent: 'space-between' }}>
-        <button type="button" className="btn btn-secondary" onClick={() => void onLeaveRoom()}>
-          Leave Room
+        <button
+          type="button"
+          className="btn btn-secondary"
+          disabled={pendingAction !== null}
+          onClick={() => void handleLeaveRoom()}
+        >
+          {pendingAction === 'leave' ? 'Loading...' : 'Leave Room'}
         </button>
         {isHost ? (
-          <button type="button" className="btn btn-primary" onClick={() => void onReturnToLobby()}>
-            Return to Lobby (Rematch)
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={pendingAction !== null}
+            onClick={() => void handleReturnToLobby()}
+          >
+            {pendingAction === 'lobby' ? 'Loading...' : 'Return to Lobby (Rematch)'}
           </button>
         ) : (
           <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
