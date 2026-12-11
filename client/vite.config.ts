@@ -3,6 +3,7 @@ import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 
 export default defineConfig(({ mode }) => ({
+  base: './',
   plugins: [react()],
   resolve: {
     alias: {
@@ -25,6 +26,7 @@ export default defineConfig(({ mode }) => ({
   },
   build: {
     outDir: 'dist',
+    emptyOutDir: true,
     sourcemap: mode !== 'production',
   },
 }));
