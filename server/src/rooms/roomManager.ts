@@ -2,9 +2,11 @@ import {
   BOT_TOKEN_EMOJIS,
   checkVictoryCondition,
   computeRankings,
+  computeTurnDeadline,
   DEFAULT_GAME_SETTINGS,
   DEFAULT_TOKEN_EMOJI,
   FALLBACK_TOKEN_EMOJIS,
+  finalizeAuction,
   MAX_CHAT_HISTORY,
   MIN_PLAYERS,
   normalizeMapId,
@@ -14,8 +16,6 @@ import {
   sanitizeGameState,
   sanitizeTokenEmoji,
   TEAM_PRESETS,
-  computeTurnDeadline,
-  finalizeAuction,
   type BotDifficulty,
   type ChatChannel,
   type ChatMessage,
@@ -313,20 +313,23 @@ export class RoomManager {
   }
 
   /**
-   * Creates an isolated public matchmaking table in MATCH_SETUP stage so matched players
-   * can review and customize settings before launching the match manually (no auto-start timer).
+   * Creates an isolated public matchmaking table in MATCH_SETUP stage.
+   * Supports optional auto-fill AI bots when online matchmaking fills open seats.
    * Never touches or exposes any PRIVATE room.
    */
   createPublicMatchRoom(input: {
     seats: PublicMatchSeatInput[];
     mapId: MapId;
     gameSpeed: 'NORMAL' | 'FAST';
+    botCount?: number;
+    botDifficulty?: BotDifficulty;
   }): RoomOperationResult<{
     roomCode: string;
     record: ServerRoomRecord;
     assignments: Array<{ socketId: string; credentials: RoomSessionCredentials }>;
   }> {
-    if (input.seats.length < MIN_PLAYERS) {
+    const requestedBots = Math.max(0, Math.min(6, Math.floor(input.botCount ?? 0)));
+    if (input.seats.length < 1 || input.seats.length + requestedBots < MIN_PLAYERS) {
       return {
         ok: false,
         code: 'NOT_ENOUGH_PLAYERS',
@@ -366,7 +369,9 @@ export class RoomManager {
       const tokenEmoji =
         requestedEmoji && !usedEmojis.has(requestedEmoji)
           ? requestedEmoji
-          : DEFAULT_TOKEN_EMOJI;
+          : (!usedEmojis.has(DEFAULT_TOKEN_EMOJI)
+              ? DEFAULT_TOKEN_EMOJI
+              : (FALLBACK_TOKEN_EMOJIS.find((e) => !usedEmojis.has(e)) ?? DEFAULT_TOKEN_EMOJI));
       usedEmojis.add(tokenEmoji);
 
       const seat: ServerPlayerSeat = {
@@ -411,29 +416,43 @@ export class RoomManager {
         ...DEFAULT_GAME_SETTINGS,
         mapId: normalizeMapId(input.mapId),
         gameSpeed: input.gameSpeed,
-        maxPlayers: players.length,
+        maxPlayers: players.length + requestedBots,
         turnTimerSeconds: input.gameSpeed === 'FAST' ? 30 : 60,
       },
       players,
       kickedIps: [],
-      chat: [
-        {
-          id: generateSecureId('msg'),
-          roomCode,
-          senderId: 'system',
-          senderName: 'System',
-          senderColor: '#a78bfa',
-          text: `Quick Match found with ${players.length} players! ${players[0]!.nickname} is configuring match settings — click Ready to start.`,
-          timestamp: now,
-          isSystem: true,
-          channel: 'ALL',
-        },
-      ],
+      chat: [],
       gameState: null,
       setupDeadlineAt: null,
       createdAt: now,
       updatedAt: now,
     };
+
+    if (requestedBots > 0) {
+      const botDifficulty: BotDifficulty = input.botDifficulty ?? 'MEDIUM';
+      for (let i = 0; i < requestedBots; i += 1) {
+        const botSeat = this.buildBotSeat(record, botDifficulty, undefined, now);
+        record.players.push(botSeat);
+      }
+      record.settings.maxPlayers = record.players.length;
+    }
+
+    const introText =
+      requestedBots > 0
+        ? `Online Match ready (${input.seats.length} player${input.seats.length > 1 ? 's' : ''} + ${requestedBots} smart AI bot${requestedBots > 1 ? 's' : ''})! ${players[0]!.nickname} can review settings and start anytime.`
+        : `Quick Match found with ${record.players.length} players! ${players[0]!.nickname} is configuring match settings — click Ready to start.`;
+
+    record.chat.push({
+      id: generateSecureId('msg'),
+      roomCode,
+      senderId: 'system',
+      senderName: 'System',
+      senderColor: '#a78bfa',
+      text: introText,
+      timestamp: now,
+      isSystem: true,
+      channel: 'ALL',
+    });
 
     this.rooms.set(roomCode, record);
     for (const assignment of assignments) {
@@ -806,9 +825,6 @@ export class RoomManager {
     return { ok: true, data: this.toSnapshot(record) };
   }
 
-  /**
-   * Section 17 — Team-Based Multiplayer Game Mode.
-   */
   assignPlayerTeam(
     roomCode: string,
     playerId: string,
@@ -1004,7 +1020,6 @@ export class RoomManager {
             state.pendingDebt = null;
             clearedTargetsDebt = true;
           } else if (state.pendingDebt.creditorId === target.id) {
-            // Redirect creditor to Bank so the active debtor can still settle normally
             state.pendingDebt.creditorId = null;
           }
         }
@@ -1086,7 +1101,6 @@ export class RoomManager {
           const currentId = state.turnOrder[state.currentPlayerIndex] ?? '';
           const currentPlayer = state.players[currentId];
 
-          // Immediately advance turn if the kicked player (or any bankrupt player) holds the turn
           if (wasTargetsTurn || !currentPlayer || currentPlayer.isBankrupt) {
             const totalSlots = state.turnOrder.length;
             let nextIndex = state.currentPlayerIndex;
@@ -1113,7 +1127,6 @@ export class RoomManager {
             state.turnDeadlineAt = computeTurnDeadline(state.settings, now);
             state.turnTimeExtensions = { grantedBy: [], totalSeconds: 0 };
           } else if (clearedTargetsDebt && state.phase === 'DEBT_RESOLUTION') {
-            // Kicked player owed debt during someone else's turn — resume active player cleanly
             state.phase = 'POST_ROLL_ACTIONS';
             state.hasRolledThisTurn = true;
             state.extraTurnPending = false;
@@ -1440,7 +1453,8 @@ export class RoomManager {
 
     if (record.status === 'MATCH_SETUP') {
       record.players = record.players.filter((p) => p.id !== seat.id);
-      if (record.players.length < MIN_PLAYERS) {
+      const remainingHumans = record.players.filter((p) => !p.isBot);
+      if (remainingHumans.length === 0 || record.players.length < MIN_PLAYERS) {
         this.deleteRoomInternal(record.roomCode);
         return { roomCode: record.roomCode, roomDeleted: true, snapshot: null };
       }
