@@ -14,7 +14,7 @@ export function registerChatSocketHandlers(
     if (typeof ack !== 'function') return;
 
     if (!chatRateLimiter.consume(`chat:${socket.id}`).allowed) {
-      ack({ ok: false, code: 'RATE_LIMITED', error: 'You are sending chat messages too quickly.' });
+      ack({ ok: false, code: 'RATE_LIMITED', error: 'You are sending quick chat messages too quickly.' });
       return;
     }
 
@@ -23,7 +23,7 @@ export function registerChatSocketHandlers(
       ack({
         ok: false,
         code: 'VALIDATION_ERROR',
-        error: parsed.error.issues[0]?.message ?? 'Invalid chat message.',
+        error: parsed.error.issues[0]?.message ?? 'Only Quick Chat phrases and Emoji Reactions are allowed.',
       });
       return;
     }
@@ -41,7 +41,7 @@ export function registerChatSocketHandlers(
       return;
     }
 
-    // Team-only private chat: deliver exclusively to teammate sockets (never to opponents)
+    // Team-only private quick chat: deliver exclusively to teammate sockets (never to opponents)
     if (result.data.channel === 'TEAM' && result.data.teamId) {
       const targetSocketIds = new Set(
         roomManager.getTeamSocketIds(parsed.data.roomCode, result.data.teamId),
