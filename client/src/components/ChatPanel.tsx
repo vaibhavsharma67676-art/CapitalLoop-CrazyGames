@@ -1,6 +1,9 @@
 import type { ChatChannel, ChatMessage } from '@capitalloop/shared';
 import { useEffect, useRef, useState } from 'react';
-import { isCrazyGamesChatDisabled } from '../services/crazyGamesSdk';
+import {
+  isCrazyGamesChatDisabled,
+  subscribeCrazyGamesChatDisabled,
+} from '../services/crazyGamesSdk';
 
 interface ChatPanelTeamInfo {
   id: string;
@@ -48,12 +51,18 @@ export function ChatPanel({
   const [sending, setSending] = useState(false);
   const [coolingDown, setCoolingDown] = useState(false);
   const [channel, setChannel] = useState<ChatChannel>('ALL');
+  const [chatDisabledByPlatform, setChatDisabledByPlatform] = useState<boolean>(() =>
+    isCrazyGamesChatDisabled(),
+  );
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const cooldownTimerRef = useRef<number | null>(null);
 
-  const chatDisabledByPlatform = isCrazyGamesChatDisabled();
   const canUseTeamChat = Boolean(isTeamMode && myTeam);
   const activeChannel: ChatChannel = canUseTeamChat ? channel : 'ALL';
+
+  useEffect(() => {
+    return subscribeCrazyGamesChatDisabled(setChatDisabledByPlatform);
+  }, []);
 
   useEffect(() => {
     if (!canUseTeamChat && channel !== 'ALL') {
