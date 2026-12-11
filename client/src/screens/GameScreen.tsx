@@ -56,7 +56,6 @@ import {
   isCrazyGamesAdRunning,
   sdkGameplayStart,
   sdkGameplayStop,
-  showMidgameAd,
   subscribeCrazyGamesAdPause,
 } from '../services/crazyGamesSdk';
 import { soundService } from '../services/soundService';
@@ -190,7 +189,7 @@ export function GameScreen({
     };
   }, [isMatchLive]);
 
-  // Pause UI interactions while a CrazyGames ad is running
+  // Block all UI interactions immediately from ad request until ad finishes or errors
   useEffect(() => {
     return subscribeCrazyGamesAdPause(setAdPaused);
   }, []);
@@ -314,12 +313,12 @@ export function GameScreen({
     }
   };
 
+  // Navigation action: stop gameplay cleanly and leave without triggering a midgame ad
   const handleLeaveMidMatch = async () => {
-    if (leavingRoom) return;
+    if (leavingRoom || adPaused) return;
     setLeavingRoom(true);
     sdkGameplayStop();
     try {
-      await showMidgameAd();
       await onLeaveRoom();
     } finally {
       setLeavingRoom(false);
@@ -589,7 +588,7 @@ export function GameScreen({
             <button
               type="button"
               className="btn btn-ghost btn-xs"
-              disabled={leavingRoom}
+              disabled={leavingRoom || adPaused}
               onClick={() => void handleLeaveMidMatch()}
             >
               {leavingRoom ? 'Leaving...' : 'Leave'}
@@ -808,7 +807,7 @@ export function GameScreen({
         })}
       </nav>
 
-      {/* AD PAUSE OVERLAY (BLOCKS ACCIDENTAL INPUT WHILE CRAZYGAMES AD PLAYS) */}
+      {/* AD PAUSE OVERLAY (BLOCKS ALL INPUT FROM AD REQUEST UNTIL AD ENDS/ERRORS) */}
       {adPaused && (
         <div
           role="dialog"
