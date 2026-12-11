@@ -61,13 +61,14 @@ export function AboutLegalModal({ initialTab = 'rules', onClose }: AboutLegalMod
               <h3>Core Features</h3>
               <ul>
                 <li>
-                  <strong>Three Playable Boards:</strong> Global World Edition, Corporate Empire
-                  Edition, and Wealth &amp; Luxury Empire — all powered by the same authoritative
-                  game engine.
+                  <strong>Three Playable Boards:</strong> Global World Edition, Corporate Empire,
+                  and Wealth &amp; Luxury Empire — all powered by the same authoritative game
+                  engine.
                 </li>
                 <li>
-                  <strong>Three Game Modes:</strong> Play vs Smart AI Bots, Online Matchmaking with
-                  auto-bot fill, or Private Rooms with Friends (including 2v2 Team Mode).
+                  <strong>Three Game Modes:</strong> 1-Click Play vs Smart AI Bots, Online
+                  Matchmaking with auto-bot fill, or Private Rooms with Friends (including 2v2 Team
+                  Mode).
                 </li>
                 <li>
                   <strong>Fair Cryptographic Dice:</strong> Every roll is generated server-side
@@ -100,10 +101,9 @@ export function AboutLegalModal({ initialTab = 'rules', onClose }: AboutLegalMod
             <h3>How to Play — Step by Step</h3>
             <ol>
               <li><strong>Instant Guest Play:</strong> Pick a guest nickname and jump straight into a match — no account required.</li>
-              <li><strong>Play vs Bots:</strong> Choose 1 to 5 AI opponents (Easy, Medium, Hard, or Expert) that follow the exact same rules and fair dice as human players.</li>
+              <li><strong>1-Click Play vs Bots:</strong> Tap Play Now vs Bots to enter a live match immediately against Easy, Medium, Hard, or Expert AI opponents.</li>
               <li><strong>Play Online:</strong> Select your board, player count, and game speed. Smart AI bots fill open seats automatically if needed so matches start fast.</li>
               <li><strong>Private Friends Room:</strong> Create a private room and share the CrazyGames invite link or 5-character room code with friends.</li>
-              <li><strong>Ready up:</strong> Every player taps Ready; the host starts the match with randomized turn order.</li>
               <li><strong>Read the board:</strong> 40 tiles — 22 properties in 8 color sets, 4 transit hubs, 2 utilities, tax tiles, card decks, Prison, and Vacation.</li>
               <li><strong>Roll &amp; Move:</strong> Tap Roll on your turn. Rolling doubles grants another roll (three doubles in a row sends you to Prison). Passing Start pays the Start bonus.</li>
               <li><strong>Buy or Auction:</strong> Landing on an unowned property lets you buy it at printed price — or decline to trigger an auction (when enabled).</li>
@@ -204,30 +204,40 @@ export function AboutLegalModal({ initialTab = 'rules', onClose }: AboutLegalMod
 
         {tab === 'privacy' && (
           <section className="info-section">
-            <h3>Privacy Notice</h3>
+            <h3>Privacy Policy</h3>
             <p>
-              CAPITALLOOP operates as an instant guest-play game and uses minimal session data to
-              run live multiplayer rooms:
+              CAPITALLOOP operates as an instant guest-play multiplayer game and processes only
+              the data needed to run live matches and platform features:
             </p>
             <ul>
               <li>
-                <strong>Gameplay Session Data:</strong> Guest nickname, temporary per-room
-                reconnection token stored in your browser, and active room state.
+                <strong>Multiplayer Session Data:</strong> Guest nickname, chosen token/color,
+                temporary per-room reconnection token stored in your browser&rsquo;s local storage,
+                and active room state.
               </li>
               <li>
-                <strong>Abuse Prevention:</strong> Temporary server-side rate limiting keeps rooms
-                fair and prevents spam.
+                <strong>Abuse Prevention &amp; Network Security:</strong> IP addresses are processed
+                temporarily in server memory for rate limiting and host kick enforcement, and are
+                scrubbed before room snapshots are saved.
               </li>
               <li>
-                <strong>Platform SDK &amp; Ads:</strong> Advertising, analytics, and platform
-                features on CrazyGames are handled through the official CrazyGames SDK in
-                accordance with the platform&rsquo;s privacy policies.
+                <strong>CrazyGames SDK, Advertising &amp; Analytics:</strong> This build integrates
+                the official CrazyGames SDK v3 for gameplay events, invite links, and in-game
+                advertising. Ad delivery, consent, and platform analytics are governed by
+                CrazyGames&rsquo; privacy policy.
+              </li>
+              <li>
+                <strong>Third-Party Assets (Google Fonts):</strong> Typography stylesheets are
+                loaded from Google Fonts (<code>fonts.googleapis.com</code> /{' '}
+                <code>fonts.gstatic.com</code>).
+              </li>
+              <li>
+                <strong>Retention &amp; Deletion:</strong> No user account is required. Inactive
+                room snapshots are automatically purged by the server after expiry, and you can
+                clear local browser storage anytime to remove saved nickname, theme, and session
+                preferences.
               </li>
             </ul>
-            <p className="info-muted">
-              No game account registration is required. Expired room snapshots are automatically
-              removed by the server.
-            </p>
           </section>
         )}
 
@@ -241,7 +251,8 @@ export function AboutLegalModal({ initialTab = 'rules', onClose }: AboutLegalMod
               </li>
               <li>
                 <strong>Safe Interactions:</strong> Rooms use curated Quick Chat phrases and Emoji
-                Reactions to keep matches friendly for all players.
+                Reactions (and respect platform DisableChat settings) to keep matches safe for all
+                players.
               </li>
               <li>
                 <strong>Entertainment Only:</strong> CAPITALLOOP uses purely fictional in-game
