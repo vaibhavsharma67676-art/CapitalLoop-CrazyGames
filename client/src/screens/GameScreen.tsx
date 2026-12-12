@@ -527,8 +527,8 @@ export function GameScreen({
         }`}
       >
         <div className="panel-card game-brand-bar">
-          <CapitalLoopLogo variant="compact" size={28} />
-          <div style={{ display: 'flex', gap: 5 }}>
+          <CapitalLoopLogo variant="compact" size={22} />
+          <div className="game-brand-actions">
             <button
               type="button"
               className="icon-btn"
@@ -536,20 +536,27 @@ export function GameScreen({
               onClick={onToggleTheme}
               aria-label="Toggle theme"
             >
-              <SunMoonIcon isLight={themeMode === 'light'} size={14} />
+              <SunMoonIcon isLight={themeMode === 'light'} size={13} />
             </button>
             <button
               type="button"
               className="icon-btn"
               title="Rules & Info"
+              aria-label="Rules and Info"
               onClick={() => onOpenInfo('rules')}
             >
-              <InfoIcon size={14} />
+              <InfoIcon size={13} />
             </button>
-            <button type="button" className="icon-btn" title="Theme Customizer" onClick={onOpenTheme}>
-              <PaletteIcon size={14} />
+            <button
+              type="button"
+              className="icon-btn"
+              title="Theme Customizer"
+              aria-label="Theme Customizer"
+              onClick={onOpenTheme}
+            >
+              <PaletteIcon size={13} />
             </button>
-            <AudioControlPopover />
+            <AudioControlPopover compact />
           </div>
         </div>
 
