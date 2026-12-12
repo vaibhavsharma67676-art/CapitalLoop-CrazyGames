@@ -790,11 +790,40 @@ body {
   overflow: hidden;
 }
 
-.game-brand-bar {
+.game-shell .rail-left .game-brand-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 12px;
+  gap: 6px;
+  padding: 8px 10px;
+  min-width: 0;
+}
+
+.game-shell .rail-left .game-brand-bar .cl-logo {
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.game-shell .rail-left .game-brand-bar .cl-logo-compact .cl-logo-wordmark {
+  font-size: 0.88rem;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.game-brand-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.game-shell .rail-left .game-brand-bar .icon-btn {
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
 }
 
 .brand-wordmark {
