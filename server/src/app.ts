@@ -307,6 +307,14 @@ export async function createCapitalLoopServer(
   if (fs.existsSync(config.clientDistPath)) {
     const indexHtml = fs.readFileSync(path.join(config.clientDistPath, 'index.html'), 'utf8');
 
+    // Deep links (/join/:code, /faq, ...) resolve Vite's relative "./assets/..."
+    // paths against the route directory (e.g. /join/assets/...) and 404. Injecting
+    // <base href="/"> makes every deep link resolve assets from the site root while
+    // keeping the Vite `base: './'` build required for CrazyGames ZIP hosting.
+    const indexHtmlWithBase = indexHtml.includes('<base href=')
+      ? indexHtml
+      : indexHtml.replace('<head>', '<head>\n    <base href="/">');
+
     app.use(
       '/assets',
       express.static(path.join(config.clientDistPath, 'assets'), {
@@ -323,7 +331,7 @@ export async function createCapitalLoopServer(
     );
 
     app.get('*', (_req, res) => {
-      res.type('html').send(indexHtml);
+      res.type('html').send(indexHtmlWithBase);
     });
   }
 
