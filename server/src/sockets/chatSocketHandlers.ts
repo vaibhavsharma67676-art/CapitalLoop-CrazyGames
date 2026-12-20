@@ -1,8 +1,11 @@
 import type { ClientToServerEvents, ServerToClientEvents } from '@capitalloop/shared';
 import type { Server, Socket } from 'socket.io';
 import type { RoomManager } from '../rooms/roomManager';
+import { moderateChatMessage } from '../security/chatModeration';
 import type { SlidingWindowRateLimiter } from '../security/rateLimiter';
 import { chatSendSchema } from '../security/validators';
+
+const DUPLICATE_SPAM_WINDOW_MS = 3_000;
 
 export function registerChatSocketHandlers(
   io: Server<ClientToServerEvents, ServerToClientEvents>,
@@ -10,11 +13,14 @@ export function registerChatSocketHandlers(
   roomManager: RoomManager,
   chatRateLimiter: SlidingWindowRateLimiter,
 ): void {
+  let lastTextNorm = '';
+  let lastSentAt = 0;
+
   socket.on('chat:send', (rawPayload, ack) => {
     if (typeof ack !== 'function') return;
 
     if (!chatRateLimiter.consume(`chat:${socket.id}`).allowed) {
-      ack({ ok: false, code: 'RATE_LIMITED', error: 'You are sending quick chat messages too quickly.' });
+      ack({ ok: false, code: 'RATE_LIMITED', error: 'You are sending messages too quickly.' });
       return;
     }
 
@@ -23,16 +29,36 @@ export function registerChatSocketHandlers(
       ack({
         ok: false,
         code: 'VALIDATION_ERROR',
-        error: parsed.error.issues[0]?.message ?? 'Only Quick Chat phrases and Emoji Reactions are allowed.',
+        error: parsed.error.issues[0]?.message ?? 'Invalid chat message.',
       });
       return;
     }
+
+    const moderated = moderateChatMessage(parsed.data.text);
+    if (!moderated.ok) {
+      ack(moderated);
+      return;
+    }
+
+    // Lightweight duplicate-message anti-spam protection (zero memory overhead)
+    const now = Date.now();
+    const norm = moderated.text.toLowerCase();
+    if (norm === lastTextNorm && now - lastSentAt < DUPLICATE_SPAM_WINDOW_MS) {
+      ack({
+        ok: false,
+        code: 'RATE_LIMITED',
+        error: 'Please wait a moment before repeating the same message.',
+      });
+      return;
+    }
+    lastTextNorm = norm;
+    lastSentAt = now;
 
     const result = roomManager.addChatMessage(
       parsed.data.roomCode,
       parsed.data.playerId,
       parsed.data.sessionToken,
-      parsed.data.text,
+      moderated.text,
       parsed.data.channel ?? 'ALL',
     );
 
@@ -41,7 +67,7 @@ export function registerChatSocketHandlers(
       return;
     }
 
-    // Team-only private quick chat: deliver exclusively to teammate sockets (never to opponents)
+    // Team-only private chat: deliver exclusively to teammate sockets
     if (result.data.channel === 'TEAM' && result.data.teamId) {
       const targetSocketIds = new Set(
         roomManager.getTeamSocketIds(parsed.data.roomCode, result.data.teamId),
