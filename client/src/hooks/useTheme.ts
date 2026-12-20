@@ -8,26 +8,16 @@ import {
   type ThemeMode,
 } from '../types/theme';
 
-/** Default Dark: 60% Navy (#14213D) | 30% Cream (#F4EDE3) | 10% Coral (#FF6B5B) */
 const STUDIO_DARK_PRESET: ThemeConfig = {
   ...DARK_THEME_PRESET,
   mode: 'dark',
-  mainBg: '#14213D',
-  surfaceBg: '#152340',
-  boardBg: '#121E38',
-  accentColor: '#FF6B5B',
-  buttonColor: '#FF6B5B',
+  presetId: 'default-dark',
 };
 
-/** Light Theme: Pure White Board (#FFFFFF) + Crisp Dark Black Ink */
 const STUDIO_LIGHT_PRESET: ThemeConfig = {
   ...LIGHT_THEME_PRESET,
   mode: 'light',
-  mainBg: '#F4EDE3',
-  surfaceBg: '#FFFFFF',
-  boardBg: '#FFFFFF',
-  accentColor: '#FF6B5B',
-  buttonColor: '#FF6B5B',
+  presetId: 'default-light',
 };
 
 const LEGACY_COLORS = new Set([
@@ -87,6 +77,12 @@ function applyThemeToDocument(theme: ThemeConfig): void {
   const preset = getPresetForMode(theme.mode);
   root.setAttribute('data-theme', theme.mode);
 
+  if (theme.presetId) {
+    root.setAttribute('data-theme-preset', theme.presetId);
+  } else {
+    root.removeAttribute('data-theme-preset');
+  }
+
   if (normalizeHex(theme.mainBg) !== normalizeHex(preset.mainBg)) {
     root.style.setProperty('--bg-main', theme.mainBg);
   } else {
@@ -94,7 +90,7 @@ function applyThemeToDocument(theme: ThemeConfig): void {
   }
 
   if (normalizeHex(theme.surfaceBg) !== normalizeHex(preset.surfaceBg)) {
-    const glassAlpha = theme.mode === 'light' ? 0.96 : 0.92;
+    const glassAlpha = theme.mode === 'light' ? 0.96 : 0.94;
     const translucentSurface = hexToRgba(theme.surfaceBg, glassAlpha);
     root.style.setProperty('--bg-surface', translucentSurface ?? theme.surfaceBg);
     root.style.setProperty('--bg-surface-solid', theme.surfaceBg);
@@ -140,13 +136,13 @@ function resolveInitialTheme(): ThemeConfig {
   if (!saved) return STUDIO_DARK_PRESET;
 
   const isLegacyCached =
-    LEGACY_COLORS.has(normalizeHex(saved.mainBg)) ||
-    LEGACY_COLORS.has(normalizeHex(saved.surfaceBg)) ||
-    LEGACY_COLORS.has(normalizeHex(saved.boardBg)) ||
-    LEGACY_COLORS.has(normalizeHex(saved.buttonColor)) ||
-    LEGACY_COLORS.has(normalizeHex(saved.accentColor));
+    !saved.presetId &&
+    (LEGACY_COLORS.has(normalizeHex(saved.mainBg)) ||
+      LEGACY_COLORS.has(normalizeHex(saved.surfaceBg)) ||
+      LEGACY_COLORS.has(normalizeHex(saved.boardBg)) ||
+      LEGACY_COLORS.has(normalizeHex(saved.buttonColor)) ||
+      LEGACY_COLORS.has(normalizeHex(saved.accentColor)));
 
-  // Migrate legacy cached themes cleanly into the default Dark Studio theme
   if (isLegacyCached) {
     return {
       ...STUDIO_DARK_PRESET,
@@ -194,9 +190,16 @@ export function useTheme() {
     });
   }, []);
 
+  const applyPreset = useCallback((nextPreset: ThemeConfig) => {
+    setTheme({
+      ...nextPreset,
+      groupColors: { ...nextPreset.groupColors },
+    });
+  }, []);
+
   const updateField = useCallback(
     (field: 'mainBg' | 'surfaceBg' | 'boardBg' | 'accentColor' | 'buttonColor', value: string) => {
-      setTheme((prev) => ({ ...prev, [field]: value }));
+      setTheme((prev) => ({ ...prev, presetId: 'custom', [field]: value }));
     },
     [],
   );
@@ -216,6 +219,7 @@ export function useTheme() {
     theme,
     setMode,
     toggleMode,
+    applyPreset,
     updateField,
     updateGroupColor,
     resetTheme,
