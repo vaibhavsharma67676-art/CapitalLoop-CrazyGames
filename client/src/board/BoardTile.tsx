@@ -26,14 +26,11 @@ interface BoardTileProps {
   mortgaged: boolean;
   ownerColor: string | null;
   ownerName: string | null;
+  isCompleteSet?: boolean;
+  isSetJustCompleted?: boolean;
   onInspect: (tileId: number) => void;
 }
 
-/**
- * Soft, diluted flag-inspired color washes for board tiles.
- * Kept intentionally low-opacity so property names, red MORT. labels,
- * and player tokens stay crisp in both Light and Dark modes.
- */
 const COUNTRY_FLAG_TINTS: Record<string, string> = {
   BR: 'linear-gradient(145deg, rgba(0, 156, 59, 0.16) 0%, rgba(255, 223, 0, 0.16) 52%, rgba(0, 39, 118, 0.14) 100%)',
   IT: 'linear-gradient(145deg, rgba(0, 146, 70, 0.16) 0%, rgba(255, 255, 255, 0.04) 50%, rgba(206, 43, 55, 0.16) 100%)',
@@ -67,6 +64,15 @@ function hexToDilutedWash(hex: string): string | undefined {
   return `linear-gradient(150deg, rgba(${r}, ${g}, ${b}, 0.14) 0%, rgba(${r}, ${g}, ${b}, 0.04) 100%)`;
 }
 
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.trim().replace(/^#/, '');
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return `rgba(250, 204, 21, ${alpha})`;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
 function getTileTintGradient(tile: BoardTileData): string | undefined {
   if ('countryCode' in tile && tile.countryCode) {
     const code = tile.countryCode.trim().toUpperCase();
@@ -98,6 +104,8 @@ export const BoardTile = memo(function BoardTile({
   mortgaged,
   ownerColor,
   ownerName,
+  isCompleteSet = false,
+  isSetJustCompleted = false,
   onInspect,
 }: BoardTileProps) {
   const purchasable = isPurchasableTile(tile);
@@ -111,9 +119,19 @@ export const BoardTile = memo(function BoardTile({
   const isSpecialCentered = isChance || isCommunity || isTax;
   const hasHotel = houses >= HOTEL_LEVEL;
 
+  // Glow renders strictly for the 2-second burst when a set completes (zero continuous repaint cost)
+  const showBurstGlow = Boolean(isSetJustCompleted && isOwned && !mortgaged && ownerColor);
+
   const tileStyle: CSSProperties = {
     gridColumn,
     gridRow,
+    ...(showBurstGlow && ownerColor
+      ? ({
+          '--set-glow-solid': ownerColor,
+          '--set-glow-soft': hexToRgba(ownerColor, 0.48),
+          '--set-glow-strong': hexToRgba(ownerColor, 0.85),
+        } as CSSProperties)
+      : {}),
   };
 
   const flagTint = getTileTintGradient(tile);
@@ -134,12 +152,11 @@ export const BoardTile = memo(function BoardTile({
 
   const tooltipText =
     isStreet
-      ? `${tile.name} (${tile.country}) — Price $${tile.price} • Base Rent $${tile.baseRent}${ownerName ? ` • Owned by ${ownerName}` : ' • Unowned'}${hasHotel ? ' • Hotel' : houses > 0 ? ` • ${houses} house${houses > 1 ? 's' : ''}` : ''}${mortgaged ? ' [MORTGAGED]' : ''}`
+      ? `${tile.name} (${tile.country}) — Price $${tile.price} • Base Rent $${tile.baseRent}${ownerName ? ` • Owned by ${ownerName}` : ' • Unowned'}${isCompleteSet && isOwned && !mortgaged ? ' • FULL SET' : ''}${hasHotel ? ' • Hotel' : houses > 0 ? ` • ${houses} house${houses > 1 ? 's' : ''}` : ''}${mortgaged ? ' [MORTGAGED]' : ''}`
       : purchasable
         ? `${tile.name} — $${tile.price}${ownerName ? ` • Owned by ${ownerName}` : ' • Unowned'}${mortgaged ? ' [MORTGAGED]' : ''}`
         : tile.name;
 
-  // Round flags & transit/utility emblems stay anchored on the center border
   const renderCenterBadge = () => {
     if (isSpecialCentered) return null;
 
@@ -218,7 +235,6 @@ export const BoardTile = memo(function BoardTile({
     return null;
   };
 
-  // Treasury, Surprise, and Tax tiles show their main icon right in the middle
   const renderMiddleSpecialIcon = () => {
     if (isCommunity) {
       return (
@@ -250,23 +266,20 @@ export const BoardTile = memo(function BoardTile({
       data-tile-id={tile.id}
       data-owned={isOwned ? 'true' : 'false'}
       data-tile-edge={edge}
-      className={`board-tile tile-edge-${edge} ${isSpecialCentered ? 'tile-special-centered' : ''} ${isOwned ? 'tile-owned' : ''} ${mortgaged ? 'mortgaged' : ''}`}
+      className={`board-tile tile-edge-${edge} ${isSpecialCentered ? 'tile-special-centered' : ''} ${isOwned ? 'tile-owned' : ''} ${mortgaged ? 'mortgaged' : ''} ${showBurstGlow ? 'tile-set-just-completed' : ''}`}
       style={tileStyle}
       onClick={() => onInspect(tile.id)}
       title={tooltipText}
       aria-label={tooltipText}
     >
-      {/* Clipped glass surface with diluted country flag tint + exact 30% outer strip */}
       <div className="tile-glass-surface" style={glassSurfaceStyle}>
         <div className="tile-card-inner" data-tile-body={tile.id}>
           {!isSpecialCentered && <div className="tile-flag-spacer" aria-hidden="true" />}
 
-          {/* Full property / tile name (never faded, even when mortgaged) */}
           <div className="tile-name-zone">
             <span className={`tile-name ${nameLengthClass}`}>{fullDisplayName}</span>
           </div>
 
-          {/* Middle zone: centered icon for special tiles, or token gap (+ bold red MORT. when mortgaged) */}
           {isSpecialCentered ? (
             <div className="tile-special-icon-zone" data-token-safe-zone="true" aria-hidden="true">
               {renderMiddleSpecialIcon()}
@@ -277,7 +290,6 @@ export const BoardTile = memo(function BoardTile({
             </div>
           )}
 
-          {/* Exact 30% outer-edge ownership / price bar flush to the outer edge */}
           {purchasable && (
             <div
               className={`tile-outer-strip ${isOwned ? 'tile-outer-owned' : 'tile-outer-unowned'}`}
@@ -310,7 +322,6 @@ export const BoardTile = memo(function BoardTile({
         </div>
       </div>
 
-      {/* Round country flag / transit / utility badge anchored on the center border */}
       {renderCenterBadge()}
     </button>
   );

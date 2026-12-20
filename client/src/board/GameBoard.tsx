@@ -1,16 +1,19 @@
 import {
   getBoardMap,
+  getColorGroupTiles,
   type ClientGameState,
+  type ColorGroup,
   type CornerTile as CornerTileType,
   type GameAction,
 } from '@capitalloop/shared';
-import { memo, useMemo, useRef, type CSSProperties, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { CapitalLoopLogo } from '../assets/CapitalLoopLogo';
 import { ActionBar } from '../components/ActionBar';
 import { ActivityLog } from '../components/ActivityLog';
 import { DiceRoller } from '../components/DiceRoller';
 import { GrantExtraTimeButton } from '../components/GrantExtraTimeButton';
 import { TurnTimerPill } from '../components/TurnTimerPill';
+import { soundService } from '../services/soundService';
 import { BoardTile, type BoardEdge } from './BoardTile';
 import { CornerTile } from './CornerTile';
 import { getTileGridCoords, PlayerTokenLayer } from './PlayerTokenLayer';
@@ -27,6 +30,7 @@ interface GameBoardProps {
   onOpenBuild: () => void;
   onOpenTrade: () => void;
   onOpenMortgage: () => void;
+  onOpenBankLoan?: () => void;
 }
 
 function getEdgeForTile(tileId: number): BoardEdge {
@@ -48,6 +52,7 @@ export const GameBoard = memo(function GameBoard({
   onOpenBuild,
   onOpenTrade,
   onOpenMortgage,
+  onOpenBankLoan,
 }: GameBoardProps) {
   const boardGridRef = useRef<HTMLDivElement | null>(null);
   const map = useMemo(() => getBoardMap(gameState.settings.mapId), [gameState.settings.mapId]);
@@ -62,6 +67,109 @@ export const GameBoard = memo(function GameBoard({
         .filter((p): p is NonNullable<typeof p> => Boolean(p)),
     [gameState.turnOrder, gameState.players],
   );
+
+  // Detect completed street color sets (Individual & shared Team Mode sets)
+  const completedColorGroups = useMemo(() => {
+    const completed = new Set<ColorGroup>();
+    const seenGroups = new Set<ColorGroup>();
+    const isTeamMode = gameState.settings.gameMode === 'TEAM';
+
+    for (const tile of map.tiles) {
+      if (tile.type !== 'STREET' || seenGroups.has(tile.colorGroup)) continue;
+      seenGroups.add(tile.colorGroup);
+
+      const groupTiles = getColorGroupTiles(gameState.settings.mapId, tile.colorGroup);
+      if (groupTiles.length === 0) continue;
+
+      let factionKey: string | null = null;
+      let allMatch = true;
+      for (const gt of groupTiles) {
+        const prop = gameState.properties[gt.id];
+        if (!prop?.ownerId || prop.mortgaged) {
+          allMatch = false;
+          break;
+        }
+        const owner = gameState.players[prop.ownerId];
+        if (!owner || owner.isBankrupt) {
+          allMatch = false;
+          break;
+        }
+        const key = isTeamMode && owner.teamId ? `team:${owner.teamId}` : `plr:${owner.id}`;
+        if (factionKey === null) {
+          factionKey = key;
+        } else if (factionKey !== key) {
+          allMatch = false;
+          break;
+        }
+      }
+
+      if (allMatch && factionKey !== null) {
+        completed.add(tile.colorGroup);
+      }
+    }
+    return completed;
+  }, [gameState.players, gameState.properties, gameState.settings.gameMode, gameState.settings.mapId, map.tiles]);
+
+  // Trigger an exact 2-second glow + chime whenever a color set newly completes
+  const [justCompletedGroups, setJustCompletedGroups] = useState<Set<ColorGroup>>(() => new Set());
+  const prevCompletedGroupsRef = useRef<Set<ColorGroup> | null>(null);
+  const prevRoomCodeRef = useRef<string>(gameState.roomCode);
+  const glowTimersRef = useRef<Set<number>>(new Set());
+
+  useEffect(() => {
+    return () => {
+      for (const id of glowTimersRef.current) {
+        window.clearTimeout(id);
+      }
+      glowTimersRef.current.clear();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevRoomCodeRef.current !== gameState.roomCode) {
+      prevRoomCodeRef.current = gameState.roomCode;
+      prevCompletedGroupsRef.current = new Set(completedColorGroups);
+      for (const id of glowTimersRef.current) {
+        window.clearTimeout(id);
+      }
+      glowTimersRef.current.clear();
+      setJustCompletedGroups(new Set());
+      return;
+    }
+
+    if (prevCompletedGroupsRef.current === null) {
+      prevCompletedGroupsRef.current = new Set(completedColorGroups);
+      return;
+    }
+
+    const newlyCompleted: ColorGroup[] = [];
+    for (const grp of completedColorGroups) {
+      if (!prevCompletedGroupsRef.current.has(grp)) {
+        newlyCompleted.push(grp);
+      }
+    }
+    prevCompletedGroupsRef.current = new Set(completedColorGroups);
+
+    if (newlyCompleted.length === 0) return;
+
+    soundService.play('setComplete');
+
+    setJustCompletedGroups((prev) => {
+      const next = new Set(prev);
+      for (const g of newlyCompleted) next.add(g);
+      return next;
+    });
+
+    const timerId = window.setTimeout(() => {
+      glowTimersRef.current.delete(timerId);
+      setJustCompletedGroups((prev) => {
+        const next = new Set(prev);
+        for (const g of newlyCompleted) next.delete(g);
+        return next;
+      });
+    }, 2000);
+    glowTimersRef.current.add(timerId);
+  }, [completedColorGroups, gameState.roomCode]);
 
   const boardStyleClass =
     map.visualStyle === 'CORPORATE_EMPIRE'
@@ -109,6 +217,10 @@ export const GameBoard = memo(function GameBoard({
 
             const propState = gameState.properties[tile.id];
             const owner = propState?.ownerId ? gameState.players[propState.ownerId] : undefined;
+            const isCompleteSet =
+              tile.type === 'STREET' && completedColorGroups.has(tile.colorGroup);
+            const isSetJustCompleted =
+              tile.type === 'STREET' && justCompletedGroups.has(tile.colorGroup);
 
             return (
               <BoardTile
@@ -121,12 +233,13 @@ export const GameBoard = memo(function GameBoard({
                 mortgaged={propState?.mortgaged ?? false}
                 ownerColor={owner?.color ?? null}
                 ownerName={owner?.nickname ?? null}
+                isCompleteSet={isCompleteSet}
+                isSetJustCompleted={isSetJustCompleted}
                 onInspect={onInspectTile}
               />
             );
           })}
 
-          {/* Center Board Area: Header, Compact Bottom-Faded Side Emblems, Dice, Centralized Actions & Live Log */}
           <div className="board-center">
             <div className="center-turn-header">
               <div className="turn-pill">
@@ -157,7 +270,6 @@ export const GameBoard = memo(function GameBoard({
 
             <div className="center-dice-stage">
               <div className="center-dice-arena">
-                {/* Compact, Closer-to-Center Subtle Side Logos with Bottom Fade */}
                 <div className="center-side-emblem center-side-left" aria-hidden="true">
                   <CapitalLoopLogo variant="mark" size={24} />
                   <span>{map.visualStyle === 'LUXURY_EMPIRE' ? 'PRESTIGE' : map.visualStyle === 'CORPORATE_EMPIRE' ? 'BRANDS' : 'GLOBAL'}</span>
@@ -185,6 +297,7 @@ export const GameBoard = memo(function GameBoard({
                   onOpenBuild={onOpenBuild}
                   onOpenTrade={onOpenTrade}
                   onOpenMortgage={onOpenMortgage}
+                  onOpenBankLoan={onOpenBankLoan}
                 />
               </div>
             </div>
