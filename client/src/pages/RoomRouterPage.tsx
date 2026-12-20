@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { ConnectionBanner } from '../components/ConnectionBanner';
 import type { GameSessionController } from '../hooks/useGameSession';
+import type { GraphicsQualityController } from '../hooks/useGraphicsQuality';
 import type { InfoModalTab } from '../modals/AboutLegalModal';
 import { QuickMatchSetupModal } from '../modals/QuickMatchSetupModal';
 import { GameScreen } from '../screens/GameScreen';
 import { HomeScreen } from '../screens/HomeScreen';
 import { LobbyScreen } from '../screens/LobbyScreen';
 import {
+  cgClearAllBanners,
   cgGameplayStart,
   cgGameplayStop,
   cgGetInviteRoomId,
@@ -17,6 +19,7 @@ import type { ThemeMode } from '../types/theme';
 interface RoomRouterPageProps {
   session: GameSessionController;
   sdkReady: boolean;
+  graphics: GraphicsQualityController;
   themeMode: ThemeMode;
   onToggleTheme: () => void;
   onOpenTheme: () => void;
@@ -26,6 +29,7 @@ interface RoomRouterPageProps {
 export function RoomRouterPage({
   session,
   sdkReady,
+  graphics,
   themeMode,
   onToggleTheme,
   onOpenTheme,
@@ -36,7 +40,6 @@ export function RoomRouterPage({
   const initialJoinCode = useMemo(() => cgGetInviteRoomId(), [sdkReady]);
   const isInstantMultiplayer = useMemo(() => cgIsInstantMultiplayer(), [sdkReady]);
 
-  // Reset scroll to top cleanly when entering an active room
   const wasInRoomRef = useRef(false);
   useEffect(() => {
     const inRoom = Boolean(room && credentials);
@@ -46,8 +49,7 @@ export function RoomRouterPage({
     wasInRoomRef.current = inRoom;
   }, [room, credentials]);
 
-  // Official CrazyGames SDK gameplay lifecycle:
-  // gameplayStart() ONLY during live match, gameplayStop() on lobby/menu/game-over
+  // Official CrazyGames SDK gameplay lifecycle
   const isLiveGameplay = Boolean(
     room &&
       credentials &&
@@ -60,6 +62,7 @@ export function RoomRouterPage({
   useEffect(() => {
     if (!sdkReady) return;
     if (isLiveGameplay) {
+      cgClearAllBanners();
       cgGameplayStart();
     } else {
       cgGameplayStop();
@@ -137,11 +140,13 @@ export function RoomRouterPage({
     );
   }
 
-  // --- 2. Direct Game Lobby (Zero Website Landing Page) ---
+  // --- 2. Premium 3D Tabletop Studio Main Menu ---
   return (
     <HomeScreen
       initialJoinCode={initialJoinCode}
       isInstantMultiplayer={isInstantMultiplayer}
+      sdkReady={sdkReady}
+      graphics={graphics}
       isConnected={session.isConnected}
       isBusy={session.isBusy}
       savedReconnectCreds={session.savedReconnectCreds}
