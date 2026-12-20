@@ -66,11 +66,27 @@ let gameplayActive = false;
 
 function getRawSdk(): CrazyGamesSDKv3 | null {
   if (typeof window === 'undefined') return null;
-  return window.CrazyGames?.SDK ?? null;
+  try {
+    return window.CrazyGames?.SDK ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function getActiveSdk(): CrazyGamesSDKv3 | null {
+  if (!initialized) return null;
+  const sdk = getRawSdk();
+  if (!sdk) return null;
+  try {
+    if (sdk.environment === 'disabled') return null;
+    return sdk;
+  } catch {
+    return null;
+  }
 }
 
 export async function initCrazyGamesSdk(): Promise<boolean> {
-  if (initialized) return true;
+  if (initialized) return isCrazyGamesReady();
   if (initPromise) return initPromise;
 
   initPromise = (async () => {
@@ -80,9 +96,18 @@ export async function initCrazyGamesSdk(): Promise<boolean> {
     }
     try {
       await sdk.init();
+      // On non-CrazyGames domains (like Railway preview), SDK resolves init()
+      // with environment === 'disabled' and throws whenever sdk.game / sdk.ad / sdk.user are read.
+      if (sdk.environment === 'disabled') {
+        initialized = false;
+        return false;
+      }
+      // Verify sdk.game getter is actually accessible before marking SDK ready
+      void sdk.game;
       initialized = true;
       return true;
     } catch {
+      initialized = false;
       return false;
     }
   })();
@@ -91,14 +116,14 @@ export async function initCrazyGamesSdk(): Promise<boolean> {
 }
 
 export function isCrazyGamesReady(): boolean {
-  return initialized && Boolean(getRawSdk());
+  return Boolean(getActiveSdk());
 }
 
 export function cgLoadingStart(): void {
   if (loadingStarted) return;
   loadingStarted = true;
-  const sdk = getRawSdk();
-  if (!sdk || !initialized) return;
+  const sdk = getActiveSdk();
+  if (!sdk) return;
   try {
     if (typeof sdk.game.loadingStart === 'function') {
       sdk.game.loadingStart();
@@ -106,15 +131,15 @@ export function cgLoadingStart(): void {
       sdk.game.sdkGameLoadingStart();
     }
   } catch {
-    // Safe fallback on localhost / disabled environments
+    // Safe fallback when SDK is disabled or unavailable
   }
 }
 
 export function cgLoadingStop(): void {
   if (loadingStopped) return;
   loadingStopped = true;
-  const sdk = getRawSdk();
-  if (!sdk || !initialized) return;
+  const sdk = getActiveSdk();
+  if (!sdk) return;
   try {
     if (typeof sdk.game.loadingStop === 'function') {
       sdk.game.loadingStop();
@@ -129,8 +154,8 @@ export function cgLoadingStop(): void {
 export function cgGameplayStart(): void {
   if (gameplayActive) return;
   gameplayActive = true;
-  const sdk = getRawSdk();
-  if (!sdk || !initialized) return;
+  const sdk = getActiveSdk();
+  if (!sdk) return;
   try {
     sdk.game.gameplayStart();
   } catch {
@@ -141,8 +166,8 @@ export function cgGameplayStart(): void {
 export function cgGameplayStop(): void {
   if (!gameplayActive) return;
   gameplayActive = false;
-  const sdk = getRawSdk();
-  if (!sdk || !initialized) return;
+  const sdk = getActiveSdk();
+  if (!sdk) return;
   try {
     sdk.game.gameplayStop();
   } catch {
@@ -151,8 +176,8 @@ export function cgGameplayStop(): void {
 }
 
 export function cgHappytime(): void {
-  const sdk = getRawSdk();
-  if (!sdk || !initialized) return;
+  const sdk = getActiveSdk();
+  if (!sdk) return;
   try {
     sdk.game.happytime();
   } catch {
@@ -162,11 +187,13 @@ export function cgHappytime(): void {
 
 export function cgGetInviteLink(roomCode: string): string {
   const cleanCode = roomCode.trim().toUpperCase();
-  const sdk = getRawSdk();
-  if (sdk && initialized && typeof sdk.game.inviteLink === 'function') {
+  const sdk = getActiveSdk();
+  if (sdk) {
     try {
-      const link = sdk.game.inviteLink({ roomId: cleanCode });
-      if (link && link.length > 0) return link;
+      if (typeof sdk.game.inviteLink === 'function') {
+        const link = sdk.game.inviteLink({ roomId: cleanCode });
+        if (link && link.length > 0) return link;
+      }
     } catch {
       // Fallback below
     }
@@ -175,13 +202,15 @@ export function cgGetInviteLink(roomCode: string): string {
 }
 
 export function cgGetInviteRoomId(): string {
-  const sdk = getRawSdk();
-  if (sdk && initialized && typeof sdk.game.getInviteParam === 'function') {
+  const sdk = getActiveSdk();
+  if (sdk) {
     try {
-      const param = sdk.game.getInviteParam('roomId');
-      if (param) {
-        const cleaned = param.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-        if (cleaned.length === 5) return cleaned;
+      if (typeof sdk.game.getInviteParam === 'function') {
+        const param = sdk.game.getInviteParam('roomId');
+        if (param) {
+          const cleaned = param.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+          if (cleaned.length === 5) return cleaned;
+        }
       }
     } catch {
       // Fallback to URL inspection
@@ -206,8 +235,8 @@ export function cgGetInviteRoomId(): string {
 }
 
 export function cgIsInstantMultiplayer(): boolean {
-  const sdk = getRawSdk();
-  if (!sdk || !initialized) return false;
+  const sdk = getActiveSdk();
+  if (!sdk) return false;
   try {
     return Boolean(sdk.game.isInstantMultiplayer);
   } catch {
@@ -216,8 +245,8 @@ export function cgIsInstantMultiplayer(): boolean {
 }
 
 export function cgIsChatDisabled(): boolean {
-  const sdk = getRawSdk();
-  if (!sdk || !initialized) return false;
+  const sdk = getActiveSdk();
+  if (!sdk) return false;
   try {
     return Boolean(sdk.game.settings?.disableChat);
   } catch {
@@ -226,8 +255,8 @@ export function cgIsChatDisabled(): boolean {
 }
 
 export function cgIsAudioMuted(): boolean {
-  const sdk = getRawSdk();
-  if (!sdk || !initialized) return false;
+  const sdk = getActiveSdk();
+  if (!sdk) return false;
   try {
     return Boolean(sdk.game.settings?.muteAudio);
   } catch {
@@ -236,11 +265,15 @@ export function cgIsAudioMuted(): boolean {
 }
 
 export function cgGetDeviceType(): CrazyGamesDeviceType {
-  const sdk = getRawSdk();
-  if (sdk && initialized) {
-    const type = sdk.game.systemInfo?.device?.type;
-    if (type === 'desktop' || type === 'tablet' || type === 'mobile') {
-      return type;
+  const sdk = getActiveSdk();
+  if (sdk) {
+    try {
+      const type = sdk.game.systemInfo?.device?.type;
+      if (type === 'desktop' || type === 'tablet' || type === 'mobile') {
+        return type;
+      }
+    } catch {
+      // Fallback below
     }
   }
   if (typeof window !== 'undefined') {
@@ -252,11 +285,12 @@ export function cgGetDeviceType(): CrazyGamesDeviceType {
 export function cgSubscribeSettings(
   onChange: (settings: CrazyGamesSettings) => void,
 ): () => void {
-  const sdk = getRawSdk();
-  if (!sdk || !initialized || typeof sdk.game.addSettingsChangeListener !== 'function') {
-    return () => {};
-  }
+  const sdk = getActiveSdk();
+  if (!sdk) return () => {};
   try {
+    if (typeof sdk.game.addSettingsChangeListener !== 'function') {
+      return () => {};
+    }
     sdk.game.addSettingsChangeListener(onChange);
     return () => {
       try {
@@ -271,11 +305,12 @@ export function cgSubscribeSettings(
 }
 
 export async function cgGetGuestDisplayName(): Promise<string | null> {
-  const sdk = getRawSdk();
-  if (!sdk || !initialized || !sdk.user?.isUserAccountAvailable || !sdk.user.getUser) {
-    return null;
-  }
+  const sdk = getActiveSdk();
+  if (!sdk) return null;
   try {
+    if (!sdk.user?.isUserAccountAvailable || !sdk.user.getUser) {
+      return null;
+    }
     const user = await sdk.user.getUser();
     const raw = user?.username?.trim();
     return raw && raw.length >= 2 ? raw.slice(0, 18) : null;
@@ -295,8 +330,8 @@ export function cgRequestAd(
   handlers: AdRequestHandlers = {},
 ): Promise<boolean> {
   return new Promise((resolve) => {
-    const sdk = getRawSdk();
-    if (!sdk || !initialized || typeof sdk.ad?.requestAd !== 'function') {
+    const sdk = getActiveSdk();
+    if (!sdk) {
       handlers.onFinish?.();
       resolve(false);
       return;
@@ -315,6 +350,10 @@ export function cgRequestAd(
     };
 
     try {
+      if (typeof sdk.ad?.requestAd !== 'function') {
+        finish(false);
+        return;
+      }
       sdk.ad.requestAd(type, {
         adStarted: () => {
           handlers.onStart?.();
