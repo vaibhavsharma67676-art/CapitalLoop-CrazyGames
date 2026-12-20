@@ -15,7 +15,7 @@ export function AboutLegalModal({ initialTab = 'rules', onClose }: AboutLegalMod
   return (
     <ModalShell
       title="CAPITALLOOP"
-      subtitle="Property-Trading Board Game • © 2026 Vaibhav Kumar Sharma"
+      subtitle="Property Strategy Board Game • © 2026 Vaibhav Kumar Sharma"
       wide
       onClose={onClose}
     >
@@ -26,8 +26,8 @@ export function AboutLegalModal({ initialTab = 'rules', onClose }: AboutLegalMod
       <div className="info-tab-bar" role="tablist" aria-label="Information sections">
         {(
           [
-            ['rules', 'Game Rules'],
             ['guide', 'How to Play'],
+            ['rules', 'Game Rules'],
             ['about', 'About'],
             ['privacy', 'Privacy'],
             ['terms', 'Terms'],
@@ -53,7 +53,8 @@ export function AboutLegalModal({ initialTab = 'rules', onClose }: AboutLegalMod
               <h3>About CAPITALLOOP</h3>
               <p>
                 CAPITALLOOP is a fast-paced, server-authoritative multiplayer property-trading
-                board game built for mobile and desktop browsers.
+                strategy board game built for desktop and mobile browsers. Jump straight in as a
+                guest with zero signup required.
               </p>
             </section>
 
@@ -61,23 +62,22 @@ export function AboutLegalModal({ initialTab = 'rules', onClose }: AboutLegalMod
               <h3>Core Features</h3>
               <ul>
                 <li>
-                  <strong>Three Playable Boards:</strong> Global World Edition, Corporate Empire,
-                  and Wealth &amp; Luxury Empire — all powered by the same authoritative game
+                  <strong>Three Playable Boards:</strong> Global World Edition, Corporate Empire
+                  Edition, and Wealth &amp; Luxury Empire &mdash; all powered by one fair game
                   engine.
                 </li>
                 <li>
-                  <strong>Three Game Modes:</strong> 1-Click Play vs Smart AI Bots, Online
-                  Matchmaking with auto-bot fill, or Private Rooms with Friends (including 2v2 Team
-                  Mode).
+                  <strong>Instant Modes:</strong> 1-click Solo vs Smart AI Bots, Online Matchmaking
+                  with automatic bot backfill, Private Rooms with invite links, and 2v2 Team Mode.
                 </li>
                 <li>
-                  <strong>Fair Cryptographic Dice:</strong> Every roll is generated server-side
-                  using cryptographic randomness with zero bias.
+                  <strong>Fair Dice &amp; Vote-to-Kick:</strong> Server-side cryptographic dice
+                  rolls, anti-stall turn timers, and democratic in-game Vote-to-Kick.
                 </li>
                 <li>
-                  <strong>Full Strategy Economy:</strong> Live auctions, player-to-player trades,
-                  mortgages, Vacation rewards, progressive 1–4 houses &amp; hotels, and instant
-                  reconnection.
+                  <strong>Deep Strategy Economy:</strong> Live auctions, multi-asset trades,
+                  glowing full color sets, optional Bank Loans &amp; Credit System, mortgages, and
+                  instant reconnection.
                 </li>
               </ul>
             </section>
@@ -97,24 +97,22 @@ export function AboutLegalModal({ initialTab = 'rules', onClose }: AboutLegalMod
         )}
 
         {tab === 'guide' && (
-          <section className="info-section">
-            <h3>How to Play — Step by Step</h3>
-            <ol>
-              <li><strong>Instant Guest Play:</strong> Pick a guest nickname and jump straight into a match — no account required.</li>
-              <li><strong>1-Click Play vs Bots:</strong> Tap Play Now vs Bots to enter a live match immediately against Easy, Medium, Hard, or Expert AI opponents.</li>
-              <li><strong>Play Online:</strong> Select your board, player count, and game speed. Smart AI bots fill open seats automatically if needed so matches start fast.</li>
-              <li><strong>Private Friends Room:</strong> Create a private room and share the CrazyGames invite link or 5-character room code with friends.</li>
-              <li><strong>Read the board:</strong> 40 tiles — 22 properties in 8 color sets, 4 transit hubs, 2 utilities, tax tiles, card decks, Prison, and Vacation.</li>
-              <li><strong>Roll &amp; Move:</strong> Tap Roll on your turn. Rolling doubles grants another roll (three doubles in a row sends you to Prison). Passing Start pays the Start bonus.</li>
-              <li><strong>Buy or Auction:</strong> Landing on an unowned property lets you buy it at printed price — or decline to trigger an auction (when enabled).</li>
-              <li><strong>Rent &amp; Color Sets:</strong> Landing on a rival property pays rent to its owner. Completing a color set doubles base street rent and unlocks building.</li>
-              <li><strong>Trade:</strong> Offer cash, properties, and Prison cards to other players. Trades also work while you are in debt.</li>
-              <li><strong>Build &amp; Sell:</strong> Build 1–4 houses and upgrade to Hotels on complete sets. Sell buildings anytime for half the build cost.</li>
-              <li><strong>Mortgage &amp; Debt:</strong> Mortgage properties for quick cash, or resolve debt by selling buildings, mortgaging, or trading before declaring bankruptcy.</li>
-              <li><strong>Turn Timer &amp; Extra Time:</strong> Each turn has a synced server countdown. Expired turns auto-resolve safely so nobody can stall the match.</li>
-              <li><strong>Winning:</strong> Be the last solvent player (or team in Team Mode) standing to win the match.</li>
-            </ol>
-          </section>
+          <>
+            <section className="info-section">
+              <h3>How to Play — Step by Step</h3>
+              <ol>
+                <li><strong>Jump Straight In:</strong> Pick a guest nickname and click <strong>Play Now</strong> for an instant match against smart AI bots, or choose Online / Friends.</li>
+                <li><strong>Customize Your Room:</strong> Choose one of 3 boards, set game speed, Team Mode, or Bank Loans, and invite friends using the room invite link or 5-character code.</li>
+                <li><strong>Roll &amp; Move:</strong> Roll the dice on your turn. Doubles grant an extra roll; three doubles in a row send you to Prison. Passing Start pays your Start bonus.</li>
+                <li><strong>Buy or Auction:</strong> Buy unowned properties at printed price, or decline to trigger a live open auction (when enabled).</li>
+                <li><strong>Complete Sets &amp; Build:</strong> Completing a color set lights up those tiles, doubles base rent, and unlocks houses &amp; hotels.</li>
+                <li><strong>Trade Anytime:</strong> Offer cash, properties, and Prison cards. Opponents can accept, decline, or counteroffer &mdash; even while resolving debt.</li>
+                <li><strong>Manage Cash &amp; Loans:</strong> Sell buildings, mortgage or return properties to the Bank, or open the optional <strong>Bank</strong> modal for loans when enabled.</li>
+                <li><strong>Quick Reactions &amp; Fair Play:</strong> Use Quick Chat &amp; Emoji Reactions to interact safely. Request extra time when needed, or use Vote-to-Kick for inactive players.</li>
+                <li><strong>Win the Match:</strong> Bankrupt all rival players (or rival teams in Team Mode) to claim victory.</li>
+              </ol>
+            </section>
+          </>
         )}
 
         {tab === 'rules' && (
@@ -122,81 +120,55 @@ export function AboutLegalModal({ initialTab = 'rules', onClose }: AboutLegalMod
             <section className="info-section">
               <h3>Complete Game Rules</h3>
               <p className="info-muted">
-                These rules describe the actual CAPITALLOOP engine. Room hosts can customize values
-                in the lobby; defaults are shown below.
+                Room hosts can customize rules before starting a match; standard defaults are listed
+                below.
               </p>
             </section>
 
             <section className="info-section">
-              <h4>Turn Sequence</h4>
+              <h4>Turn Sequence, Timers &amp; Extra Time</h4>
               <ol>
-                <li>Turn order is fixed after a randomized start; bankrupt players are skipped.</li>
-                <li>On your turn: roll the dice → resolve the landing tile (buy, auction, rent, tax, card, prison, vacation) → optionally build, trade, or mortgage → end your turn.</li>
-                <li>Rolling doubles grants an extra roll (when enabled). Three doubles in one turn sends you to Prison.</li>
-                <li>Server-synced turn timers auto-resolve expired turns safely so matches never stall.</li>
+                <li>Turn order is randomized at match start; bankrupt players are skipped.</li>
+                <li>On your turn: roll &rarr; resolve tile (buy, auction, rent, tax, card, Prison, Vacation) &rarr; optionally build, trade, mortgage, or manage Bank Loans &rarr; end turn.</li>
+                <li>Doubles grant an extra roll; three consecutive doubles send you to Prison (when enabled).</li>
+                <li>Turn timers auto-advance stalled turns and remove repeatedly idle players so matches stay fast.</li>
+                <li>The active player may request extra time, allowing other players to grant a brief turn extension.</li>
               </ol>
             </section>
 
             <section className="info-section">
-              <h4>Extra-Time Grants</h4>
+              <h4>Property, Full Sets &amp; Building</h4>
               <ul>
-                <li>Non-active players can grant the active player bonus time when requested.</li>
-                <li>All extensions are logged and synchronized across every player&rsquo;s screen.</li>
+                <li>22 streets in 8 color sets, 4 transit hubs ($25/$50/$100/$200 rent), and 2 utilities (4&times; / 10&times; dice).</li>
+                <li>Declining an unowned property starts a live auction (when enabled).</li>
+                <li>Completing a color set glows on the board, doubles unimproved rent, and unlocks building once all tiles in the set are unmortgaged.</li>
+                <li>Selling buildings refunds 50% of build cost.</li>
               </ul>
             </section>
 
             <section className="info-section">
-              <h4>Dice &amp; Movement</h4>
+              <h4>Trading, Mortgages &amp; Bank Loans</h4>
               <ul>
-                <li>Two six-sided dice, rolled server-side with cryptographic RNG.</li>
-                <li>Tokens move clockwise; passing Start pays the pass-Start bonus (default $200).</li>
-                <li>Action cards can move you to specific tiles, the nearest transit/utility, relative steps, or Prison.</li>
+                <li>Trade cash, unimproved properties, and Prison cards (also allowed during Debt Resolution).</li>
+                <li>Mortgaged properties earn no rent and require mortgage value + interest (default 10%) to unmortgage.</li>
+                <li>Optional <strong>Bank Loans</strong> (default Off) allow Collateral Loans or Emergency Express Loans with Start-pass EMI and foreclosure auctions on default.</li>
               </ul>
             </section>
 
             <section className="info-section">
-              <h4>Property &amp; Rent</h4>
+              <h4>Team Mode, Taxes, Vacation &amp; Prison</h4>
               <ul>
-                <li>22 streets in 8 color sets, 4 transit hubs, and 2 utilities.</li>
-                <li>Unowned property: buy at printed price, or decline to trigger an auction (when enabled).</li>
-                <li>Completing a color set doubles base street rent (when enabled).</li>
-                <li>Transit rent: $25 / $50 / $100 / $200 for 1–4 hubs owned. Utilities: dice ×4 with one, ×10 with both.</li>
-                <li>Mortgaged properties collect no rent and must be unmortgaged before building.</li>
+                <li><strong>Team Mode (Optional):</strong> Up to 4 teams, $0 teammate rent, shared color sets for building, Team Quick Chat, and shared team victory.</li>
+                <li><strong>Taxes &amp; Vacation:</strong> Income Tax offers $200 or 10% net worth; Luxury Tax is $100. Vacation awards the configured reward plus fines pot (if enabled).</li>
+                <li><strong>Prison:</strong> Pay $50 bail, use a Prison card, or roll doubles (mandatory bail after 3 failed rolls).</li>
               </ul>
             </section>
 
             <section className="info-section">
-              <h4>Building &amp; Selling Rules</h4>
+              <h4>Bankruptcy &amp; Fairness</h4>
               <ul>
-                <li>Build only on complete color sets; houses cost the printed house price, hotels the hotel price.</li>
-                <li>Even-building mode (optional) requires even distribution across the set when building or selling.</li>
-                <li>Selling buildings refunds half the build cost and works anytime, including during Debt Resolution.</li>
-              </ul>
-            </section>
-
-            <section className="info-section">
-              <h4>Trading, Mortgages &amp; Debt</h4>
-              <ul>
-                <li>Trades can include cash, unbuilt properties, and Get Out of Prison cards.</li>
-                <li>Debt never blocks accepting a valid trade — a debtor may accept to raise funds and settle debt.</li>
-                <li>Mortgaging pays mortgage value immediately; unmortgaging costs mortgage value plus configured interest (default 10%).</li>
-              </ul>
-            </section>
-
-            <section className="info-section">
-              <h4>Taxes, Vacation &amp; Prison</h4>
-              <ul>
-                <li>Income Tax: pay flat $200, 10% of cash, or choose between them. Luxury Tax is a flat $100.</li>
-                <li>Vacation awards the configured bonus (and accumulated tax pot when enabled).</li>
-                <li>Prison: pay $50 bail, use a Prison card, or roll doubles. After 3 unsuccessful turns, bail is paid automatically.</li>
-              </ul>
-            </section>
-
-            <section className="info-section">
-              <h4>Bankruptcy &amp; Winning</h4>
-              <ul>
-                <li>Declaring bankruptcy eliminates you and transfers assets per room settings.</li>
-                <li>The last solvent player or team wins immediately, with final rankings by net worth.</li>
+                <li>Bankrupt players return all properties unmortgaged to the Bank by default (or transfer to the creditor if configured).</li>
+                <li>Every roll, timer, trade, loan, and vote is validated server-side for fair play.</li>
               </ul>
             </section>
           </>
@@ -204,40 +176,28 @@ export function AboutLegalModal({ initialTab = 'rules', onClose }: AboutLegalMod
 
         {tab === 'privacy' && (
           <section className="info-section">
-            <h3>Privacy Policy</h3>
+            <h3>Privacy Notice</h3>
             <p>
-              CAPITALLOOP operates as an instant guest-play multiplayer game and processes only
-              the data needed to run live matches and platform features:
+              CAPITALLOOP operates in instant guest mode and stores only the minimal technical data
+              needed for live multiplayer matches:
             </p>
             <ul>
               <li>
-                <strong>Multiplayer Session Data:</strong> Guest nickname, chosen token/color,
-                temporary per-room reconnection token stored in your browser&rsquo;s local storage,
-                and active room state.
+                <strong>Guest Session Data:</strong> Chosen guest nickname, theme/audio preferences,
+                and a temporary per-room reconnection token stored locally in your browser.
               </li>
               <li>
-                <strong>Abuse Prevention &amp; Network Security:</strong> IP addresses are processed
-                temporarily in server memory for rate limiting and host kick enforcement, and are
-                scrubbed before room snapshots are saved.
+                <strong>Live Match State:</strong> Active room state is kept temporarily in server
+                memory and purged automatically after matches end.
               </li>
               <li>
-                <strong>CrazyGames SDK, Advertising &amp; Analytics:</strong> This build integrates
-                the official CrazyGames SDK v3 for gameplay events, invite links, and in-game
-                advertising. Ad delivery, consent, and platform analytics are governed by
-                CrazyGames&rsquo; privacy policy.
-              </li>
-              <li>
-                <strong>Third-Party Assets (Google Fonts):</strong> Typography stylesheets are
-                loaded from Google Fonts (<code>fonts.googleapis.com</code> /{' '}
-                <code>fonts.gstatic.com</code>).
-              </li>
-              <li>
-                <strong>Retention &amp; Deletion:</strong> No user account is required. Inactive
-                room snapshots are automatically purged by the server after expiry, and you can
-                clear local browser storage anytime to remove saved nickname, theme, and session
-                preferences.
+                <strong>Abuse Prevention:</strong> Temporary rate-limiting prevents spam and keeps
+                multiplayer rooms responsive.
               </li>
             </ul>
+            <p className="info-muted">
+              No account registration, password, or personal contact information is required to play.
+            </p>
           </section>
         )}
 
@@ -250,13 +210,12 @@ export function AboutLegalModal({ initialTab = 'rules', onClose }: AboutLegalMod
                 rooms or matchmaking queues may result in rate-limiting or removal.
               </li>
               <li>
-                <strong>Safe Interactions:</strong> Rooms use curated Quick Chat phrases and Emoji
-                Reactions (and respect platform DisableChat settings) to keep matches safe for all
-                players.
+                <strong>Safe Interaction:</strong> In-game communication uses curated Quick Chat
+                presets and Emoji Reactions to keep rooms welcoming for everyone.
               </li>
               <li>
-                <strong>Entertainment Only:</strong> CAPITALLOOP uses purely fictional in-game
-                currency with no real-money prizes or gambling.
+                <strong>Entertainment Only:</strong> CAPITALLOOP is provided &ldquo;as is&rdquo;
+                with purely fictional in-game currency and no real-money prizes.
               </li>
             </ul>
             <p className="info-muted">© 2026 Vaibhav Kumar Sharma. All rights reserved.</p>
