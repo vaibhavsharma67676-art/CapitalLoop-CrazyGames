@@ -58,6 +58,7 @@ export function App() {
           <ThemeCustomizer
             theme={themeState.theme}
             onSetMode={themeState.setMode}
+            onApplyPreset={themeState.applyPreset}
             onUpdateField={themeState.updateField}
             onUpdateGroupColor={themeState.updateGroupColor}
             onReset={themeState.resetTheme}
