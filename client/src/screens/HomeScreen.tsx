@@ -10,17 +10,17 @@ import {
   type MatchmakingStatusPayload,
   type RoomSessionCredentials,
 } from '@capitalloop/shared';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { CapitalLoopLogo } from '../assets/CapitalLoopLogo';
 import { AudioControlPopover } from '../components/AudioControlPopover';
 import { BoardSelectorCards } from '../components/BoardSelectorCards';
 import type { InfoModalTab } from '../modals/AboutLegalModal';
-import type { ClientUser } from '../services/authApi';
-import { getCrazyGamesInviteRoomCode } from '../services/crazyGamesSdk';
+import { cgGetGuestDisplayName } from '../services/crazyGamesSdk';
 import { loadNickname } from '../services/sessionStorage';
 import type { ThemeMode } from '../types/theme';
+import '../styles/cg-lobby.css';
 
-type HomeModeTab = 'bots' | 'match' | 'friends';
+type LobbyModeTab = 'bots' | 'online' | 'friends';
 
 interface PublicAppConfig {
   matchmakingEnabled: boolean;
@@ -28,6 +28,7 @@ interface PublicAppConfig {
 
 interface HomeScreenProps {
   initialJoinCode?: string;
+  isInstantMultiplayer?: boolean;
   isConnected: boolean;
   isBusy: boolean;
   savedReconnectCreds: RoomSessionCredentials | null;
@@ -35,19 +36,9 @@ interface HomeScreenProps {
   publicConfig: PublicAppConfig;
   themeMode: ThemeMode;
   onToggleTheme: () => void;
-  authUser: ClientUser | null;
-  onOpenLogin: () => void;
-  onOpenProfile: () => void;
-  onOpenLeaderboard: () => void;
-  onOpenHowToPlay: () => void;
-  onOpenRulesPage: () => void;
-  onLogout: () => void;
   onCreateRoom: (
     nickname: string,
-    options?: {
-      bots?: Array<{ difficulty: BotDifficulty; nickname?: string }>;
-      autoStart?: boolean;
-    },
+    options?: { bots?: Array<{ difficulty: BotDifficulty; nickname?: string }> },
   ) => Promise<boolean>;
   onJoinRoom: (roomCode: string, nickname: string) => Promise<boolean>;
   onStartQuickMatch: (prefs: MatchmakingPreferences) => Promise<boolean>;
@@ -58,19 +49,19 @@ interface HomeScreenProps {
 }
 
 function generateGuestNickname(): string {
-  const randomDigits = Math.floor(1000 + Math.random() * 9000);
-  return `Player${randomDigits}`;
+  const suffix = Math.floor(100 + Math.random() * 900);
+  return `Tycoon${suffix}`;
 }
 
-function getInitialNickname(): string {
-  const saved = loadNickname().trim();
-  if (saved.length >= NICKNAME_MIN_LENGTH && saved.length <= NICKNAME_MAX_LENGTH) {
-    return saved;
-  }
-  return generateGuestNickname();
+function IconPlay({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M8 5.14v13.72a1 1 0 0 0 1.53.85l11-6.86a1 1 0 0 0 0-1.7l-11-6.86A1 1 0 0 0 8 5.14Z" />
+    </svg>
+  );
 }
 
-function IconBot({ size = 16 }: { size?: number }) {
+function IconBot({ size = 15 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <rect width="16" height="12" x="4" y="8" rx="3" />
@@ -82,7 +73,7 @@ function IconBot({ size = 16 }: { size?: number }) {
   );
 }
 
-function IconGlobe({ size = 16 }: { size?: number }) {
+function IconGlobe({ size = 15 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <circle cx="12" cy="12" r="9" />
@@ -94,7 +85,7 @@ function IconGlobe({ size = 16 }: { size?: number }) {
   );
 }
 
-function IconUsers({ size = 16 }: { size?: number }) {
+function IconUsers({ size = 15 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
@@ -105,29 +96,19 @@ function IconUsers({ size = 16 }: { size?: number }) {
   );
 }
 
-function IconArrowRight({ size = 16 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M5 12h14" />
-      <path d="m13 6 6 6-6 6" />
-    </svg>
-  );
-}
-
 function IconRules({ size = 15 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
-      <path d="M14 2v6h6" />
-      <path d="M8 13h8" />
-      <path d="M8 17h5" />
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 16v-4" />
+      <path d="M12 8h.01" />
     </svg>
   );
 }
 
 function IconPalette({ size = 15 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <circle cx="13.5" cy="6.5" r=".5" fill="currentColor" />
       <circle cx="17.5" cy="10.5" r=".5" fill="currentColor" />
       <circle cx="8.5" cy="7.5" r=".5" fill="currentColor" />
@@ -139,11 +120,11 @@ function IconPalette({ size = 15 }: { size?: number }) {
 
 function IconSunMoon({ isLight, size = 15 }: { isLight: boolean; size?: number }) {
   return isLight ? (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z" />
     </svg>
   ) : (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <circle cx="12" cy="12" r="4" />
       <path d="M12 2v2" />
       <path d="M12 20v2" />
@@ -159,6 +140,7 @@ function IconSunMoon({ isLight, size = 15 }: { isLight: boolean; size?: number }
 
 export function HomeScreen({
   initialJoinCode = '',
+  isInstantMultiplayer = false,
   isConnected,
   isBusy,
   savedReconnectCreds,
@@ -174,34 +156,62 @@ export function HomeScreen({
   onOpenTheme,
   onOpenInfo,
 }: HomeScreenProps) {
-  const detectedInviteCode = (initialJoinCode || getCrazyGamesInviteRoomCode() || '')
-    .trim()
-    .toUpperCase()
-    .slice(0, ROOM_CODE_LENGTH);
-
-  const [mode, setMode] = useState<HomeModeTab>(() =>
-    detectedInviteCode.length > 0 ? 'friends' : 'bots',
+  const [mode, setMode] = useState<LobbyModeTab>(() =>
+    initialJoinCode ? 'friends' : isInstantMultiplayer ? 'friends' : 'bots',
   );
-  const [nickname, setNickname] = useState<string>(getInitialNickname);
-  const [roomCode, setRoomCode] = useState<string>(detectedInviteCode);
+  const [nickname, setNickname] = useState<string>(() => {
+    const saved = loadNickname().trim();
+    return saved.length >= NICKNAME_MIN_LENGTH ? saved : generateGuestNickname();
+  });
+  const [roomCode, setRoomCode] = useState<string>(initialJoinCode.toUpperCase());
 
-  const [matchMapId, setMatchMapId] = useState<MapId>('classic-metro');
-  const [matchSpeed, setMatchSpeed] = useState<GameSpeed>('NORMAL');
-  const [matchTargetPlayers, setMatchTargetPlayers] = useState<number>(4);
-
+  // Solo vs Bots settings
   const [botCount, setBotCount] = useState<number>(3);
   const [botDifficulty, setBotDifficulty] = useState<BotDifficulty>('MEDIUM');
 
+  // Online Matchmaking settings
+  const [matchMapId, setMatchMapId] = useState<MapId>('classic-metro');
+  const [matchSpeed, setMatchSpeed] = useState<GameSpeed>('FAST');
+  const [matchTargetPlayers, setMatchTargetPlayers] = useState<number>(4);
+
+  const autoTriggeredRef = useRef(false);
+
+  // Sync CrazyGames display name if user hasn't customized one
   useEffect(() => {
-    const incoming = (initialJoinCode || getCrazyGamesInviteRoomCode() || '')
-      .trim()
-      .toUpperCase()
-      .slice(0, ROOM_CODE_LENGTH);
-    if (incoming.length > 0) {
-      setRoomCode(incoming);
+    let active = true;
+    void cgGetGuestDisplayName().then((cgName) => {
+      if (!active || !cgName) return;
+      if (!loadNickname().trim()) {
+        setNickname(cgName);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Switch to Friends tab automatically if invite link param resolves after SDK init
+  useEffect(() => {
+    if (initialJoinCode) {
+      setRoomCode(initialJoinCode.toUpperCase());
       setMode('friends');
     }
   }, [initialJoinCode]);
+
+  // Support CrazyGames Instant Multiplayer launch directly into a private room
+  useEffect(() => {
+    if (
+      isInstantMultiplayer &&
+      !initialJoinCode &&
+      isConnected &&
+      !isBusy &&
+      !autoTriggeredRef.current
+    ) {
+      autoTriggeredRef.current = true;
+      const safeName = nickname.trim().length >= NICKNAME_MIN_LENGTH ? nickname.trim() : generateGuestNickname();
+      void onCreateRoom(safeName);
+    }
+  }, [isInstantMultiplayer, initialJoinCode, isConnected, isBusy, nickname, onCreateRoom]);
 
   const trimmedNickname = nickname.trim();
   const validNickname =
@@ -209,24 +219,15 @@ export function HomeScreen({
     trimmedNickname.length <= NICKNAME_MAX_LENGTH;
   const validCode = roomCode.trim().length === ROOM_CODE_LENGTH;
   const isSearching = matchmakingStatus?.status === 'SEARCHING';
-  const isDark = themeMode === 'dark';
 
-  // 1-Click Instant Start directly onto the live game board
-  const handleQuickPlayBots = async () => {
+  const handlePlayVsBots = async () => {
     if (!validNickname || isBusy || !isConnected) return;
     const bots = Array.from({ length: botCount }).map(() => ({ difficulty: botDifficulty }));
-    await onCreateRoom(trimmedNickname, { bots, autoStart: true });
+    await onCreateRoom(trimmedNickname, { bots });
   };
 
-  // Optional Custom Lobby flow for players who want to customize board/teams/house rules
-  const handleCustomLobbyBots = async () => {
-    if (!validNickname || isBusy || !isConnected) return;
-    const bots = Array.from({ length: botCount }).map(() => ({ difficulty: botDifficulty }));
-    await onCreateRoom(trimmedNickname, { bots, autoStart: false });
-  };
-
-  const handleStartMatch = async () => {
-    if (!validNickname || isBusy || isSearching || !isConnected) return;
+  const handleQuickOnline = async () => {
+    if (!validNickname || isBusy || !isConnected || isSearching) return;
     await onStartQuickMatch({
       nickname: trimmedNickname,
       mapId: matchMapId,
@@ -240,292 +241,184 @@ export function HomeScreen({
     await onCreateRoom(trimmedNickname);
   };
 
-  const handleJoinSubmit = async (e: FormEvent) => {
+  const handleJoinPrivate = async (e: FormEvent) => {
     e.preventDefault();
     if (!validNickname || !validCode || isBusy || !isConnected) return;
     await onJoinRoom(roomCode.trim().toUpperCase(), trimmedNickname);
   };
 
   return (
-    <div
-      className={`home-screen tw-home tw-mode-${themeMode}`}
-      style={{
-        minHeight: '100dvh',
-        display: 'flex',
-        flexDirection: 'column',
-        background: isDark
-          ? 'radial-gradient(circle at 18% 12%, rgba(124, 58, 237, 0.28), transparent 46%), radial-gradient(circle at 84% 82%, rgba(6, 182, 212, 0.2), transparent 45%), #0b0718'
-          : undefined,
-      }}
-    >
-      {/* COMPACT GAME TOP BAR */}
-      <header
-        role="banner"
-        style={{
-          width: '100%',
-          maxWidth: 720,
-          margin: '0 auto',
-          padding: '12px 16px 4px',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 10,
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-          <CapitalLoopLogo variant="compact" size={28} />
-          <span
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              padding: '4px 10px',
-              borderRadius: 999,
-              fontSize: '0.72rem',
-              fontWeight: 600,
-              background: isConnected
-                ? 'rgba(16, 185, 129, 0.14)'
-                : 'rgba(245, 158, 11, 0.16)',
-              border: isConnected
-                ? '1px solid rgba(16, 185, 129, 0.35)'
-                : '1px solid rgba(245, 158, 11, 0.35)',
-              color: isConnected ? '#34d399' : '#fbbf24',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            <span
-              aria-hidden="true"
-              style={{
-                width: 7,
-                height: 7,
-                borderRadius: '50%',
-                background: isConnected ? '#34d399' : '#fbbf24',
-              }}
-            />
-            {isConnected ? 'Online' : 'Connecting...'}
+    <div className={`cg-lobby-root cg-theme-${themeMode}`}>
+      {/* COMPACT ARCADE TOP BAR */}
+      <header className="cg-topbar" role="banner">
+        <div className="cg-brand-wrap">
+          <CapitalLoopLogo variant="compact" size={26} />
+          <span className={`cg-conn-pill ${isConnected ? 'is-online' : 'is-offline'}`}>
+            <span className="cg-conn-dot" aria-hidden="true" />
+            {isConnected ? 'Live' : 'Connecting...'}
           </span>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+        <div className="cg-topbar-actions">
           <button
             type="button"
-            className="tw-icon-circle"
-            title="Game Rules"
-            aria-label="Open Game Rules"
+            className="cg-icon-btn"
             onClick={() => onOpenInfo('rules')}
+            title="Rules & How to Play"
+            aria-label="Rules and How to Play"
           >
             <IconRules />
           </button>
           <button
             type="button"
-            className="tw-icon-circle"
+            className="cg-icon-btn"
+            onClick={onOpenTheme}
             title="Customize Board Colors"
             aria-label="Customize Board Colors"
-            onClick={onOpenTheme}
           >
             <IconPalette />
           </button>
           <button
             type="button"
-            className="tw-icon-circle"
-            title={isDark ? 'Switch to Light Theme' : 'Switch to Dark Theme'}
-            aria-label="Toggle theme"
+            className="cg-icon-btn"
             onClick={onToggleTheme}
+            title={themeMode === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            aria-label="Toggle Light or Dark Theme"
           >
-            <IconSunMoon isLight={!isDark} />
+            <IconSunMoon isLight={themeMode === 'light'} />
           </button>
-          <AudioControlPopover />
+          <AudioControlPopover compact />
         </div>
       </header>
 
-      {/* DIRECT GAME MAIN MENU */}
-      <main
-        style={{
-          flex: 1,
-          width: '100%',
-          maxWidth: 580,
-          margin: '0 auto',
-          padding: '10px 16px 18px',
-          display: 'flex',
-          flexDirection: 'column',
-          justifyContent: 'center',
-          gap: 12,
-        }}
-      >
-        <div style={{ textAlign: 'center', padding: '0 4px' }}>
-          <h1
-            style={{
-              margin: 0,
-              fontSize: 'clamp(1.45rem, 4.2vw, 2.05rem)',
-              fontWeight: 800,
-              letterSpacing: '-0.02em',
-              lineHeight: 1.15,
-              background: isDark
-                ? 'linear-gradient(135deg, #f8fafc 15%, #c4b5fd 60%, #22d3ee 100%)'
-                : undefined,
-              WebkitBackgroundClip: isDark ? 'text' : undefined,
-              WebkitTextFillColor: isDark ? 'transparent' : undefined,
-            }}
-          >
-            CapitalLoop
-          </h1>
-          <p
-            style={{
-              margin: '5px 0 0',
-              fontSize: '0.86rem',
-              opacity: 0.82,
-            }}
-          >
-            Property-Trading Board Game · Smart AI Bots, Online Matches &amp; 2v2 Teams
-          </p>
-        </div>
-
-        {/* MAIN PLAY STUDIO CARD */}
-        <section
-          id="home-mode-card"
-          aria-label="Play CapitalLoop"
-          className="panel-card tw-play-card"
-          style={{
-            padding: '16px 16px',
-            borderRadius: 20,
-            background: isDark ? 'rgba(18, 12, 38, 0.82)' : undefined,
-            border: isDark ? '1px solid rgba(167, 139, 250, 0.28)' : undefined,
-            backdropFilter: 'blur(16px)',
-            boxShadow: isDark ? '0 20px 50px rgba(0, 0, 0, 0.45)' : undefined,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 12,
-          }}
-        >
-          {/* GUEST NICKNAME + RECONNECT */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-              <label className="setting-label" htmlFor="home-nickname">
-                Guest Nickname
-              </label>
-              <input
-                id="home-nickname"
-                type="text"
-                className="input-field"
-                placeholder="Enter nickname (2–18 chars)"
-                maxLength={NICKNAME_MAX_LENGTH}
-                value={nickname}
-                onChange={(e) => setNickname(e.target.value)}
-                autoComplete="off"
-                spellCheck={false}
-              />
-            </div>
-
-            {savedReconnectCreds && (
-              <button
-                type="button"
-                disabled={isBusy || !isConnected}
-                onClick={() => void onReconnect(savedReconnectCreds)}
-                style={{
-                  width: '100%',
-                  padding: '9px 14px',
-                  borderRadius: 12,
-                  border: '1px solid rgba(34, 211, 238, 0.45)',
-                  background: 'rgba(6, 182, 212, 0.16)',
-                  color: '#67e8f9',
-                  fontWeight: 700,
-                  fontSize: '0.84rem',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: 8,
-                  cursor: isBusy || !isConnected ? 'not-allowed' : 'pointer',
-                }}
-              >
-                <IconArrowRight size={15} />
-                <span>Rejoin Active Match ({savedReconnectCreds.roomCode})</span>
-              </button>
-            )}
+      {/* ZERO-SCROLL CENTERED LOBBY ARENA */}
+      <main className="cg-lobby-stage">
+        {/* LEFT HERO PANEL: 1-CLICK PLAY + GUEST IDENTITY */}
+        <section className="cg-hero-panel" aria-label="Quick Start">
+          <div className="cg-hero-copy">
+            <span className="cg-eyebrow">3D Property Strategy Board Game</span>
+            <h1 className="cg-title">
+              Roll. Trade. <span>Rule the Board.</span>
+            </h1>
+            <p className="cg-subtitle">
+              Jump straight into 3 themed boards with live auctions, smart AI rivals, 2v2 teams, and instant private rooms.
+            </p>
           </div>
 
-          {/* 3-MODE TABS: VS BOTS (FRONT) | PLAY ONLINE | FRIENDS */}
-          <div
-            className="tw-tabs"
-            role="tablist"
-            aria-label="Game modes"
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-              gap: 6,
-            }}
-          >
+          <div className="cg-nickname-box">
+            <label className="cg-field-label" htmlFor="cg-guest-nickname">
+              Guest Nickname
+            </label>
+            <input
+              id="cg-guest-nickname"
+              type="text"
+              className="cg-input"
+              placeholder="Enter nickname (2–18 chars)"
+              maxLength={NICKNAME_MAX_LENGTH}
+              value={nickname}
+              onChange={(e) => setNickname(e.target.value)}
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </div>
+
+          {/* 1-CLICK PRIMARY CTA */}
+          <div className="cg-quick-actions">
+            <button
+              type="button"
+              className="cg-btn-primary cg-btn-hero"
+              disabled={!validNickname || isBusy || !isConnected}
+              onClick={() => void handlePlayVsBots()}
+            >
+              <IconPlay size={17} />
+              <span>{isBusy ? 'Starting Match...' : `Play Now (${botCount} AI Bots)`}</span>
+            </button>
+
+            <div className="cg-secondary-row">
+              {publicConfig.matchmakingEnabled && (
+                <button
+                  type="button"
+                  className="cg-btn-cyan"
+                  disabled={!validNickname || isBusy || !isConnected || isSearching}
+                  onClick={() => {
+                    setMode('online');
+                    void handleQuickOnline();
+                  }}
+                >
+                  <IconGlobe size={15} />
+                  <span>{isSearching ? 'Searching...' : 'Quick Online'}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="cg-btn-gold"
+                disabled={!validNickname || isBusy || !isConnected}
+                onClick={() => setMode('friends')}
+              >
+                <IconUsers size={15} />
+                <span>Play with Friends</span>
+              </button>
+            </div>
+          </div>
+
+          {savedReconnectCreds && (
+            <button
+              type="button"
+              className="cg-reconnect-strip"
+              disabled={isBusy || !isConnected}
+              onClick={() => void onReconnect(savedReconnectCreds)}
+            >
+              <span>Rejoin Active Match ({savedReconnectCreds.roomCode}) →</span>
+            </button>
+          )}
+        </section>
+
+        {/* RIGHT MODE PANEL: CUSTOMIZE BOTS / ONLINE / FRIENDS */}
+        <section className="cg-mode-panel" aria-label="Game Modes">
+          <div className="cg-tabs" role="tablist" aria-label="Choose game mode">
             <button
               type="button"
               role="tab"
               aria-selected={mode === 'bots'}
-              className={`tw-tab ${mode === 'bots' ? 'tw-tab--active' : ''}`}
+              className={`cg-tab ${mode === 'bots' ? 'is-active' : ''}`}
               onClick={() => setMode('bots')}
-              style={
-                mode === 'bots'
-                  ? {
-                      background: 'linear-gradient(135deg, #7c3aed, #0891b2)',
-                      color: '#ffffff',
-                      borderColor: 'rgba(167, 139, 250, 0.65)',
-                    }
-                  : undefined
-              }
             >
-              <IconBot size={15} />
+              <IconBot size={14} />
               <span>vs Bots</span>
             </button>
-
             <button
               type="button"
               role="tab"
-              aria-selected={mode === 'match'}
-              className={`tw-tab ${mode === 'match' ? 'tw-tab--active' : ''}`}
-              onClick={() => setMode('match')}
-              style={
-                mode === 'match'
-                  ? {
-                      background: 'linear-gradient(135deg, #d97706, #ea580c)',
-                      color: '#ffffff',
-                      borderColor: 'rgba(251, 191, 36, 0.65)',
-                    }
-                  : undefined
-              }
+              aria-selected={mode === 'online'}
+              className={`cg-tab ${mode === 'online' ? 'is-active' : ''}`}
+              onClick={() => setMode('online')}
             >
-              <IconGlobe size={15} />
+              <IconGlobe size={14} />
               <span>Online</span>
             </button>
-
             <button
               type="button"
               role="tab"
               aria-selected={mode === 'friends'}
-              className={`tw-tab ${mode === 'friends' ? 'tw-tab--active' : ''}`}
+              className={`cg-tab ${mode === 'friends' ? 'is-active' : ''}`}
               onClick={() => setMode('friends')}
-              style={
-                mode === 'friends'
-                  ? {
-                      background: 'linear-gradient(135deg, #059669, #0891b2)',
-                      color: '#ffffff',
-                      borderColor: 'rgba(52, 211, 153, 0.65)',
-                    }
-                  : undefined
-              }
             >
-              <IconUsers size={15} />
+              <IconUsers size={14} />
               <span>Friends</span>
             </button>
           </div>
 
-          {/* MODE 1: PLAY VS BOTS (1-CLICK INSTANT START) */}
+          {/* TAB 1: SOLO VS BOTS */}
           {mode === 'bots' && (
-            <div className="tw-mode-panel" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div className="tw-two-col">
-                <div>
-                  <label className="setting-label" htmlFor="bot-count" style={{ display: 'block', marginBottom: 5 }}>
-                    AI Opponents
+            <div className="cg-tab-body">
+              <div className="cg-grid-2">
+                <div className="cg-field">
+                  <label className="cg-field-label" htmlFor="cg-bot-count">
+                    AI Rivals
                   </label>
                   <select
-                    id="bot-count"
-                    className="select-field"
+                    id="cg-bot-count"
+                    className="cg-select"
                     value={botCount}
                     onChange={(e) => setBotCount(Number(e.target.value))}
                   >
@@ -537,13 +430,13 @@ export function HomeScreen({
                   </select>
                 </div>
 
-                <div>
-                  <label className="setting-label" htmlFor="bot-diff" style={{ display: 'block', marginBottom: 5 }}>
+                <div className="cg-field">
+                  <label className="cg-field-label" htmlFor="cg-bot-diff">
                     Difficulty
                   </label>
                   <select
-                    id="bot-diff"
-                    className="select-field"
+                    id="cg-bot-diff"
+                    className="cg-select"
                     value={botDifficulty}
                     onChange={(e) => setBotDifficulty(e.target.value as BotDifficulty)}
                   >
@@ -556,75 +449,43 @@ export function HomeScreen({
                 </div>
               </div>
 
-              <button
-                type="button"
-                disabled={!validNickname || isBusy || !isConnected}
-                onClick={() => void handleQuickPlayBots()}
-                style={{
-                  width: '100%',
-                  padding: '13px 20px',
-                  borderRadius: 14,
-                  border: '1px solid rgba(196, 181, 253, 0.45)',
-                  background: 'linear-gradient(135deg, #7c3aed 0%, #06b6d4 100%)',
-                  color: '#ffffff',
-                  fontWeight: 700,
-                  fontSize: '0.98rem',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: 10,
-                  cursor: !validNickname || isBusy || !isConnected ? 'not-allowed' : 'pointer',
-                  opacity: !validNickname || isBusy || !isConnected ? 0.55 : 1,
-                  boxShadow: '0 10px 26px rgba(124, 58, 237, 0.35)',
-                }}
-              >
-                <IconBot size={18} />
-                <span>{isBusy ? 'Starting Match...' : 'Play Now vs Bots'}</span>
-                <IconArrowRight size={16} />
-              </button>
+              <div className="cg-info-chips">
+                <span className="cg-chip">3 Boards in Lobby</span>
+                <span className="cg-chip">Smart Trades &amp; Auctions</span>
+                <span className="cg-chip">Instant Start</span>
+              </div>
 
               <button
                 type="button"
-                className="tw-btn-ghost-pill"
+                className="cg-btn-primary cg-btn-full"
                 disabled={!validNickname || isBusy || !isConnected}
-                onClick={() => void handleCustomLobbyBots()}
-                style={{
-                  width: '100%',
-                  padding: '8px 14px',
-                  fontSize: '0.8rem',
-                  opacity: !validNickname || isBusy || !isConnected ? 0.5 : 0.9,
-                }}
+                onClick={() => void handlePlayVsBots()}
               >
-                Customize Board, Rules &amp; 2v2 Teams
+                <IconBot size={16} />
+                <span>Start Bot Match</span>
               </button>
             </div>
           )}
 
-          {/* MODE 2: PLAY ONLINE (AUTO-BOT FILL READY) */}
-          {mode === 'match' && (
-            <div className="tw-mode-panel" style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
+          {/* TAB 2: PLAY ONLINE */}
+          {mode === 'online' && (
+            <div className="cg-tab-body">
               {!publicConfig.matchmakingEnabled ? (
-                <div className="tw-searching-box">
-                  <p className="tw-helper-note">
-                    Online matchmaking is currently unavailable. Jump into Play vs Bots or create a
-                    Friends room.
+                <div className="cg-status-box">
+                  <p className="cg-muted">
+                    Online queue is temporarily paused. Jump into Play vs Bots or create a Private Room!
                   </p>
                 </div>
               ) : isSearching && matchmakingStatus ? (
-                <div className="tw-searching-box">
-                  <div className="tw-spinner" aria-hidden="true" />
-                  <strong style={{ fontSize: '0.95rem' }}>Finding players...</strong>
-                  <span className="tw-helper-note">
-                    Found {matchmakingStatus.queueSize} / {matchmakingStatus.targetPlayers} players ·{' '}
-                    {matchmakingStatus.gameSpeed === 'FAST' ? 'Fast' : 'Normal'} speed
-                  </span>
-                  <span className="tw-helper-note" style={{ opacity: 0.78, fontSize: '0.78rem' }}>
-                    Smart AI bots join automatically if seats stay open
+                <div className="cg-status-box">
+                  <div className="cg-spinner" aria-hidden="true" />
+                  <strong>Finding Players...</strong>
+                  <span className="cg-muted">
+                    {matchmakingStatus.queueSize} / {matchmakingStatus.targetPlayers} joined · Smart bots auto-fill if needed
                   </span>
                   <button
                     type="button"
-                    className="tw-btn-ghost-pill"
-                    style={{ padding: '8px 18px', fontSize: '0.82rem', marginTop: 4 }}
+                    className="cg-btn-ghost"
                     onClick={() => void onCancelQuickMatch()}
                   >
                     Cancel Search
@@ -632,10 +493,8 @@ export function HomeScreen({
                 </div>
               ) : (
                 <>
-                  <div>
-                    <span className="setting-label" style={{ display: 'block', marginBottom: 7 }}>
-                      Select Board
-                    </span>
+                  <div className="cg-board-picker">
+                    <span className="cg-field-label">Choose Board</span>
                     <BoardSelectorCards
                       selectedMapId={matchMapId}
                       compact
@@ -643,14 +502,14 @@ export function HomeScreen({
                     />
                   </div>
 
-                  <div className="tw-two-col">
-                    <div>
-                      <label className="setting-label" htmlFor="mm-players" style={{ display: 'block', marginBottom: 5 }}>
+                  <div className="cg-grid-2">
+                    <div className="cg-field">
+                      <label className="cg-field-label" htmlFor="cg-mm-players">
                         Players
                       </label>
                       <select
-                        id="mm-players"
-                        className="select-field"
+                        id="cg-mm-players"
+                        className="cg-select"
                         value={matchTargetPlayers}
                         onChange={(e) => setMatchTargetPlayers(Number(e.target.value))}
                       >
@@ -659,174 +518,79 @@ export function HomeScreen({
                         <option value={4}>4 Players</option>
                       </select>
                     </div>
-                    <div>
-                      <label className="setting-label" htmlFor="mm-speed" style={{ display: 'block', marginBottom: 5 }}>
-                        Game Speed
+
+                    <div className="cg-field">
+                      <label className="cg-field-label" htmlFor="cg-mm-speed">
+                        Pace
                       </label>
                       <select
-                        id="mm-speed"
-                        className="select-field"
+                        id="cg-mm-speed"
+                        className="cg-select"
                         value={matchSpeed}
                         onChange={(e) => setMatchSpeed(e.target.value as GameSpeed)}
                       >
+                        <option value="FAST">Fast Match</option>
                         <option value="NORMAL">Normal</option>
-                        <option value="FAST">Fast</option>
                       </select>
                     </div>
                   </div>
 
                   <button
                     type="button"
+                    className="cg-btn-cyan cg-btn-full"
                     disabled={!validNickname || isBusy || !isConnected}
-                    onClick={() => void handleStartMatch()}
-                    style={{
-                      width: '100%',
-                      padding: '13px 20px',
-                      borderRadius: 14,
-                      border: '1px solid rgba(251, 191, 36, 0.45)',
-                      background: 'linear-gradient(135deg, #f59e0b 0%, #ea580c 100%)',
-                      color: '#ffffff',
-                      fontWeight: 700,
-                      fontSize: '0.98rem',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: 10,
-                      cursor: !validNickname || isBusy || !isConnected ? 'not-allowed' : 'pointer',
-                      opacity: !validNickname || isBusy || !isConnected ? 0.55 : 1,
-                      boxShadow: '0 10px 26px rgba(234, 88, 12, 0.32)',
-                    }}
+                    onClick={() => void handleQuickOnline()}
                   >
-                    <IconGlobe size={17} />
+                    <IconGlobe size={16} />
                     <span>Find Online Match</span>
-                    <IconArrowRight size={16} />
                   </button>
                 </>
               )}
             </div>
           )}
 
-          {/* MODE 3: PRIVATE FRIENDS ROOM */}
+          {/* TAB 3: PLAY WITH FRIENDS */}
           {mode === 'friends' && (
-            <div className="tw-mode-panel" style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
+            <div className="cg-tab-body">
               <button
                 type="button"
+                className="cg-btn-gold cg-btn-full"
                 disabled={!validNickname || isBusy || !isConnected}
                 onClick={() => void handleCreatePrivate()}
-                style={{
-                  width: '100%',
-                  padding: '13px 20px',
-                  borderRadius: 14,
-                  border: '1px solid rgba(52, 211, 153, 0.45)',
-                  background: 'linear-gradient(135deg, #10b981 0%, #0891b2 100%)',
-                  color: '#ffffff',
-                  fontWeight: 700,
-                  fontSize: '0.96rem',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: 10,
-                  cursor: !validNickname || isBusy || !isConnected ? 'not-allowed' : 'pointer',
-                  opacity: !validNickname || isBusy || !isConnected ? 0.55 : 1,
-                  boxShadow: '0 10px 26px rgba(16, 185, 129, 0.28)',
-                }}
               >
-                <IconUsers size={17} />
+                <IconUsers size={16} />
                 <span>Create Private Room</span>
               </button>
 
-              <div className="tw-divider">or join with room code</div>
+              <div className="cg-divider">or join with room code</div>
 
-              <form className="tw-join-row" onSubmit={(e) => void handleJoinSubmit(e)}>
+              <form className="cg-join-form" onSubmit={(e) => void handleJoinPrivate(e)}>
                 <input
                   type="text"
-                  className="input-field"
+                  className="cg-input cg-code-input"
                   placeholder="5-CHAR"
                   maxLength={ROOM_CODE_LENGTH}
                   value={roomCode}
                   onChange={(e) =>
                     setRoomCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))
                   }
-                  aria-label="5-character private room code"
+                  aria-label="5-character room code"
                 />
                 <button
                   type="submit"
-                  className="tw-btn-ghost-pill"
-                  style={{
-                    padding: '0 22px',
-                    whiteSpace: 'nowrap',
-                    borderColor: 'rgba(34, 211, 238, 0.5)',
-                    color: isDark ? '#67e8f9' : undefined,
-                  }}
+                  className="cg-btn-primary"
                   disabled={!validNickname || !validCode || isBusy || !isConnected}
                 >
-                  Join Room
+                  Join
                 </button>
               </form>
+
+              <p className="cg-muted cg-hint-line">
+                Share the CrazyGames invite link from the room lobby so friends join in 1 click.
+              </p>
             </div>
           )}
         </section>
-
-        {/* NON-BLOCKING PRIVACY & RULES INFO BAR */}
-        <div
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 10,
-            fontSize: '0.74rem',
-            opacity: 0.78,
-          }}
-        >
-          <span>Instant Guest Play · Fair Server Dice</span>
-          <span aria-hidden="true">•</span>
-          <button
-            type="button"
-            onClick={() => onOpenInfo('rules')}
-            style={{
-              background: 'none',
-              border: 'none',
-              padding: 0,
-              color: 'inherit',
-              textDecoration: 'underline',
-              cursor: 'pointer',
-              fontSize: 'inherit',
-            }}
-          >
-            Rules
-          </button>
-          <button
-            type="button"
-            onClick={() => onOpenInfo('privacy')}
-            style={{
-              background: 'none',
-              border: 'none',
-              padding: 0,
-              color: 'inherit',
-              textDecoration: 'underline',
-              cursor: 'pointer',
-              fontSize: 'inherit',
-            }}
-          >
-            Privacy
-          </button>
-          <button
-            type="button"
-            onClick={() => onOpenInfo('terms')}
-            style={{
-              background: 'none',
-              border: 'none',
-              padding: 0,
-              color: 'inherit',
-              textDecoration: 'underline',
-              cursor: 'pointer',
-              fontSize: 'inherit',
-            }}
-          >
-            Terms
-          </button>
-        </div>
       </main>
     </div>
   );
