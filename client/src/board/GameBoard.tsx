@@ -17,6 +17,7 @@ import { soundService } from '../services/soundService';
 import { BoardTile, type BoardEdge } from './BoardTile';
 import { CornerTile } from './CornerTile';
 import { getTileGridCoords, PlayerTokenLayer } from './PlayerTokenLayer';
+import '../styles/studio-tabletop-finish.css';
 
 interface GameBoardProps {
   gameState: ClientGameState;
@@ -183,10 +184,16 @@ export const GameBoard = memo(function GameBoard({
     '--board-secondary': map.secondaryHex,
   } as CSSProperties;
 
+  // Non-intrusive GPU landing beacon placed at exact grid coords of the active player's tile
+  const activeTileCoords =
+    currentPlayer && !currentPlayer.isBankrupt && gameState.phase !== 'GAME_OVER'
+      ? getTileGridCoords(currentPlayer.position)
+      : null;
+
   return (
-    <div className={`board-zoom-viewport ${mobileZoomed ? 'zoomed' : ''}`}>
+    <div className={`board-zoom-viewport st-tabletop-stage ${mobileZoomed ? 'zoomed' : ''}`}>
       <div
-        className={`board-square-wrapper ${boardStyleClass} ${mobileZoomed ? 'board-zoomed' : ''}`}
+        className={`board-square-wrapper st-tabletop-plinth ${boardStyleClass} ${mobileZoomed ? 'board-zoomed' : ''}`}
         style={boardThemeVars}
       >
         <div className="board-grid" ref={boardGridRef}>
@@ -240,9 +247,27 @@ export const GameBoard = memo(function GameBoard({
             );
           })}
 
+          {activeTileCoords && currentPlayer && (
+            <div
+              key={`${currentPlayer.id}-${currentPlayer.position}`}
+              className="tile-active-beacon"
+              style={
+                {
+                  gridColumn: activeTileCoords.colIndex + 1,
+                  gridRow: activeTileCoords.rowIndex + 1,
+                  '--beacon-color': currentPlayer.color,
+                } as CSSProperties
+              }
+              aria-hidden="true"
+            />
+          )}
+
           <div className="board-center">
             <div className="center-turn-header">
-              <div className="turn-pill">
+              <div
+                key={`turn-${currentPlayerId}-${gameState.turnNumber}`}
+                className={`turn-pill st-turn-pill-animate ${currentPlayerId === myPlayerId ? 'is-my-turn' : ''}`}
+              >
                 <span
                   className="color-dot"
                   style={{ background: currentPlayer?.color ?? 'var(--accent)' }}
@@ -272,7 +297,13 @@ export const GameBoard = memo(function GameBoard({
               <div className="center-dice-arena">
                 <div className="center-side-emblem center-side-left" aria-hidden="true">
                   <CapitalLoopLogo variant="mark" size={24} />
-                  <span>{map.visualStyle === 'LUXURY_EMPIRE' ? 'PRESTIGE' : map.visualStyle === 'CORPORATE_EMPIRE' ? 'BRANDS' : 'GLOBAL'}</span>
+                  <span>
+                    {map.visualStyle === 'LUXURY_EMPIRE'
+                      ? 'PRESTIGE'
+                      : map.visualStyle === 'CORPORATE_EMPIRE'
+                        ? 'BRANDS'
+                        : 'GLOBAL'}
+                  </span>
                 </div>
 
                 <DiceRoller
