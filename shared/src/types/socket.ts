@@ -16,6 +16,17 @@ export type SocketAck<T = Record<string, never>> =
   | { ok: true; data: T }
   | { ok: false; code: string; error: string };
 
+export type ReactionKind = 'EMOJI' | 'QUICK_TEXT';
+
+export interface RoomReactionPayload {
+  id: string;
+  roomCode: string;
+  playerId: string;
+  kind: ReactionKind;
+  presetId: string;
+  timestamp: number;
+}
+
 export interface CreateRoomPayload {
   nickname: string;
   preferredColor?: string;
@@ -89,6 +100,14 @@ export interface ClientToServerEvents {
     payload: AuthEnvelope & { targetPlayerId: string },
     ack: (res: SocketAck<{ kicked: true }>) => void,
   ) => void;
+  'room:startKickVote': (
+    payload: AuthEnvelope & { targetPlayerId: string },
+    ack: (res: SocketAck<{ voteId: string }>) => void,
+  ) => void;
+  'room:castKickVote': (
+    payload: AuthEnvelope & { voteId: string; vote: 'YES' | 'NO' },
+    ack: (res: SocketAck<{ recorded: true }>) => void,
+  ) => void;
   /** Section 17: host assigns a player to a team (TEAM mode only). */
   'room:assignTeam': (
     payload: AuthEnvelope & { targetPlayerId: string; teamId: string | null },
@@ -113,6 +132,10 @@ export interface ClientToServerEvents {
   'room:returnToLobby': (
     payload: AuthEnvelope,
     ack: (res: SocketAck<{ returned: true }>) => void,
+  ) => void;
+  'room:sendReaction': (
+    payload: AuthEnvelope & { presetId: string },
+    ack: (res: SocketAck<{ sent: true }>) => void,
   ) => void;
   'matchmaking:join': (
     payload: MatchmakingPreferences,
@@ -140,6 +163,7 @@ export interface ServerToClientEvents {
     serverNow: number;
   }) => void;
   'chat:message': (message: ChatMessage) => void;
+  'room:reaction': (payload: RoomReactionPayload) => void;
   'room:kicked': (payload: { roomCode: string; reason: string }) => void;
   'room:error': (payload: { code: string; error: string }) => void;
   'matchmaking:status': (status: MatchmakingStatusPayload) => void;
