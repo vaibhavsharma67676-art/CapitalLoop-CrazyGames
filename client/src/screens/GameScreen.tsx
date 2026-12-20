@@ -11,6 +11,7 @@ import {
 } from '@capitalloop/shared';
 import {
   lazy,
+  memo,
   Suspense,
   useCallback,
   useEffect,
@@ -43,6 +44,7 @@ import { AudioControlPopover } from '../components/AudioControlPopover';
 import { ChatPanel } from '../components/ChatPanel';
 import { GrantExtraTimeButton } from '../components/GrantExtraTimeButton';
 import { PlayerListPanel } from '../components/PlayerListPanel';
+import { PlayerReactionBubble } from '../components/ReactionWidgets';
 import { SettingsPanel } from '../components/SettingsPanel';
 import { TradeNotificationBanner } from '../components/TradeNotificationBanner';
 import { TurnTimerPill } from '../components/TurnTimerPill';
@@ -52,12 +54,13 @@ import { JailModal } from '../modals/JailModal';
 import { ModalShell } from '../modals/ModalShell';
 import { TaxModal } from '../modals/TaxModal';
 import {
-  createCrazyGamesInviteLink,
-  isCrazyGamesAdRunning,
-  sdkGameplayStart,
-  sdkGameplayStop,
-  subscribeCrazyGamesAdPause,
+  cgGetInviteLink,
+  cgHappytime,
+  cgIsChatDisabled,
+  cgSubscribeSettings,
 } from '../services/crazyGamesSdk';
+import { loadRoomCredentials } from '../services/sessionStorage';
+import { getSocket } from '../services/socketClient';
 import { soundService } from '../services/soundService';
 import type { ThemeMode } from '../types/theme';
 import type {
@@ -69,6 +72,9 @@ import type {
 
 const AuctionModal = lazy(() =>
   import('../modals/AuctionModal').then((m) => ({ default: m.AuctionModal })),
+);
+const BankLoanModal = lazy(() =>
+  import('../modals/BankLoanModal').then((m) => ({ default: m.BankLoanModal })),
 );
 const BankruptcyModal = lazy(() =>
   import('../modals/BankruptcyModal').then((m) => ({ default: m.BankruptcyModal })),
@@ -89,34 +95,6 @@ const TradeModal = lazy(() =>
   import('../modals/TradeModal').then((m) => ({ default: m.TradeModal })),
 );
 
-async function copyTextSafe(text: string): Promise<boolean> {
-  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      // Fallback for restricted CrazyGames iframes
-    }
-  }
-
-  if (typeof document === 'undefined') return false;
-  try {
-    const textarea = document.createElement('textarea');
-    textarea.value = text;
-    textarea.setAttribute('readonly', '');
-    textarea.style.position = 'fixed';
-    textarea.style.opacity = '0';
-    textarea.style.pointerEvents = 'none';
-    document.body.appendChild(textarea);
-    textarea.select();
-    const ok = document.execCommand('copy');
-    document.body.removeChild(textarea);
-    return ok;
-  } catch {
-    return false;
-  }
-}
-
 interface GameScreenProps {
   room: PrivateRoomSnapshot;
   gameState: ClientGameState;
@@ -133,10 +111,259 @@ interface GameScreenProps {
   onReturnToLobby: () => Promise<void>;
   onLeaveRoom: () => Promise<void>;
   onKickPlayer: (targetPlayerId: string) => Promise<void>;
+  onStartKickVote?: (targetPlayerId: string) => Promise<boolean>;
+  onCastKickVote?: (voteId: string, vote: 'YES' | 'NO') => Promise<boolean>;
   onOpenTheme: () => void;
   onOpenInfo: (tab?: InfoModalTab) => void;
   onCopied: (label: string) => void;
 }
+
+interface MobileCashPopup {
+  id: number;
+  delta: number;
+}
+
+type ActiveKickVote = NonNullable<PrivateRoomSnapshot['activeKickVote']>;
+
+/**
+ * Isolated memoized kick-vote banner so its 500ms countdown never re-renders GameScreen or GameBoard.
+ */
+const KickVoteBanner = memo(function KickVoteBanner({
+  activeKickVote,
+  serverNow,
+  myPlayerId,
+  voteSubmitting,
+  onCastVote,
+}: {
+  activeKickVote: ActiveKickVote;
+  serverNow: number;
+  myPlayerId: string;
+  voteSubmitting: boolean;
+  onCastVote: (voteId: string, vote: 'YES' | 'NO') => void;
+}) {
+  const [secondsLeft, setSecondsLeft] = useState<number>(0);
+  const offsetRef = useRef<number>(serverNow - Date.now());
+  offsetRef.current = serverNow - Date.now();
+
+  useEffect(() => {
+    const tick = () => {
+      const approxNow = Date.now() + offsetRef.current;
+      setSecondsLeft(Math.max(0, Math.ceil((activeKickVote.expiresAt - approxNow) / 1000)));
+    };
+    tick();
+    const timer = window.setInterval(tick, 500);
+    return () => window.clearInterval(timer);
+  }, [activeKickVote.id, activeKickVote.expiresAt]);
+
+  const isTarget = activeKickVote.targetPlayerId === myPlayerId;
+  const isEligible = activeKickVote.eligibleVoterIds.includes(myPlayerId);
+  const votedYes = activeKickVote.yesVoterIds.includes(myPlayerId);
+  const votedNo = activeKickVote.noVoterIds.includes(myPlayerId);
+  const hasVoted = votedYes || votedNo;
+
+  return (
+    <div className="inline-event-banner" role="alert" aria-live="assertive">
+      <div className="inline-event-copy">
+        <div className="inline-event-eyebrow">
+          Vote to Kick • {secondsLeft}s left
+        </div>
+        <div className="inline-event-title">
+          Remove {activeKickVote.targetNickname}? ({activeKickVote.yesVoterIds.length}/
+          {activeKickVote.requiredYesVotes} votes needed)
+        </div>
+        <p className="inline-event-desc">
+          {isTarget
+            ? 'Other players are voting on whether to remove you from this match.'
+            : `Started by ${activeKickVote.initiatorNickname}.`}
+        </p>
+      </div>
+      {!isTarget && isEligible && (
+        <div className="inline-event-actions" style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          {hasVoted ? (
+            <span
+              className="badge-pill"
+              style={{ fontWeight: 700, color: votedYes ? '#fb7185' : 'var(--text-secondary)' }}
+            >
+              You voted {votedYes ? 'YES' : 'NO'}
+            </span>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="btn btn-danger btn-xs"
+                disabled={voteSubmitting}
+                onClick={() => onCastVote(activeKickVote.id, 'YES')}
+              >
+                Vote Yes
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                disabled={voteSubmitting}
+                onClick={() => onCastVote(activeKickVote.id, 'NO')}
+              >
+                Vote No
+              </button>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+});
+
+/**
+ * Isolated memoized strip so floating +$ / -$ popup state updates never re-render GameBoard.
+ */
+const MobileCashStrip = memo(function MobileCashStrip({
+  roomCode,
+  orderedPlayers,
+  currentPlayerId,
+  myPlayerId,
+  isGameOver,
+  onOpenPlayersTab,
+}: {
+  roomCode: string;
+  orderedPlayers: PlayerGameState[];
+  currentPlayerId: string;
+  myPlayerId: string;
+  isGameOver: boolean;
+  onOpenPlayersTab: () => void;
+}) {
+  const [popupsByPlayer, setPopupsByPlayer] = useState<Record<string, MobileCashPopup[]>>({});
+  const prevCashRef = useRef<Record<string, number>>({});
+  const prevRoomRef = useRef<string>(roomCode);
+  const initRef = useRef<boolean>(false);
+  const seqRef = useRef<number>(1);
+  const timersRef = useRef<Set<number>>(new Set());
+
+  const cashSig = orderedPlayers.map((p) => `${p.id}:${p.cash}`).join('|');
+
+  useEffect(() => {
+    if (prevRoomRef.current !== roomCode) {
+      prevRoomRef.current = roomCode;
+      initRef.current = false;
+      prevCashRef.current = {};
+      setPopupsByPlayer({});
+    }
+
+    if (!initRef.current) {
+      const initial: Record<string, number> = {};
+      for (const p of orderedPlayers) initial[p.id] = p.cash;
+      prevCashRef.current = initial;
+      initRef.current = true;
+      return;
+    }
+
+    const spawned: Array<{ playerId: string; item: MobileCashPopup }> = [];
+    for (const p of orderedPlayers) {
+      const prev = prevCashRef.current[p.id];
+      if (prev !== undefined && prev !== p.cash) {
+        spawned.push({
+          playerId: p.id,
+          item: { id: seqRef.current++, delta: p.cash - prev },
+        });
+      }
+      prevCashRef.current[p.id] = p.cash;
+    }
+
+    if (spawned.length > 0) {
+      setPopupsByPlayer((prev) => {
+        const updated = { ...prev };
+        for (const { playerId, item } of spawned) {
+          const list = updated[playerId] ?? [];
+          updated[playerId] = [...list.slice(-1), item];
+        }
+        return updated;
+      });
+
+      const timerId = window.setTimeout(() => {
+        timersRef.current.delete(timerId);
+        const removeIds = new Set(spawned.map((s) => s.item.id));
+        setPopupsByPlayer((prev) => {
+          const updated: Record<string, MobileCashPopup[]> = {};
+          for (const [pid, list] of Object.entries(prev)) {
+            const kept = list.filter((it) => !removeIds.has(it.id));
+            if (kept.length > 0) updated[pid] = kept;
+          }
+          return updated;
+        });
+      }, 1200);
+      timersRef.current.add(timerId);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cashSig, roomCode]);
+
+  useEffect(() => {
+    return () => {
+      for (const id of timersRef.current) {
+        window.clearTimeout(id);
+      }
+      timersRef.current.clear();
+    };
+  }, []);
+
+  if (orderedPlayers.length === 0) return null;
+
+  return (
+    <div className="mobile-cash-strip" role="region" aria-label="All players live cash">
+      {orderedPlayers.map((player) => {
+        const isTurn = player.id === currentPlayerId && !isGameOver;
+        const isSelf = player.id === myPlayerId;
+        const isLowCash = !player.isBankrupt && player.cash < 100;
+        const popups = popupsByPlayer[player.id] ?? [];
+
+        return (
+          <button
+            key={player.id}
+            type="button"
+            className={`mobile-cash-chip ${isTurn ? 'is-turn' : ''} ${isSelf ? 'is-self' : ''} ${player.isBankrupt ? 'is-bankrupt' : ''}`}
+            style={{ '--chip-color': player.color, position: 'relative', overflow: 'visible' } as CSSProperties}
+            onClick={onOpenPlayersTab}
+            title={`${player.nickname}: $${player.cash.toLocaleString()} — tap for details`}
+            aria-label={`${player.nickname}${isSelf ? ' (You)' : ''}, ${
+              player.isBankrupt ? 'Bankrupt' : `$${player.cash.toLocaleString()}`
+            }`}
+          >
+            <span className="mobile-cash-token" aria-hidden="true">
+              <TokenEmojiGlyph emoji={player.tokenEmoji} color={player.color} size={13} />
+            </span>
+            <span className="mobile-cash-info">
+              <span className="mobile-cash-name">
+                {isSelf ? 'You' : player.nickname}
+                {player.inJail && !player.isBankrupt ? ' 🔒' : ''}
+              </span>
+              <span
+                className={`mobile-cash-amount ${
+                  player.isBankrupt ? 'is-out' : isLowCash ? 'is-low' : ''
+                }`}
+              >
+                {player.isBankrupt ? 'OUT' : `$${player.cash.toLocaleString()}`}
+              </span>
+            </span>
+
+            {popups.length > 0 && (
+              <span className="cash-delta-anchor cash-delta-mobile" aria-hidden="true">
+                {popups.map((popup) => (
+                  <span
+                    key={popup.id}
+                    className={`cash-delta-pill ${popup.delta > 0 ? 'is-gain' : 'is-loss'}`}
+                  >
+                    {popup.delta > 0
+                      ? `+$${popup.delta.toLocaleString()}`
+                      : `-$${Math.abs(popup.delta).toLocaleString()}`}
+                  </span>
+                ))}
+              </span>
+            )}
+
+            <PlayerReactionBubble playerId={player.id} variant="mobile" />
+          </button>
+        );
+      })}
+    </div>
+  );
+});
 
 export function GameScreen({
   room,
@@ -153,20 +380,23 @@ export function GameScreen({
   onSendChat,
   onReturnToLobby,
   onLeaveRoom,
-  onKickPlayer,
+  onStartKickVote,
+  onCastKickVote,
   onOpenTheme,
   onOpenInfo,
   onCopied,
 }: GameScreenProps) {
   const [modal, setModal] = useState<ActiveModalState>({ kind: 'NONE' });
   const [mobileTab, setMobileTab] = useState<MobileDrawerTab>('board');
-  const [mobileZoomed, setMobileZoomed] = useState<boolean>(false);
   const [copied, setCopied] = useState(false);
-  const [leavingRoom, setLeavingRoom] = useState(false);
-  const [adPaused, setAdPaused] = useState<boolean>(() => isCrazyGamesAdRunning());
   const [dismissedJailTurn, setDismissedJailTurn] = useState<number>(-1);
   const [dismissedDebtSig, setDismissedDebtSig] = useState<string>('');
   const [unreadChatCount, setUnreadChatCount] = useState<number>(0);
+  const [voteSubmitting, setVoteSubmitting] = useState<boolean>(false);
+  const [chatDisabledByPlatform, setChatDisabledByPlatform] = useState<boolean>(() =>
+    cgIsChatDisabled(),
+  );
+  const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(false);
 
   const mobileTabRef = useRef<MobileDrawerTab>(mobileTab);
   mobileTabRef.current = mobileTab;
@@ -175,33 +405,76 @@ export function GameScreen({
   const processedChatIdsRef = useRef<Set<string>>(
     new Set(room.chat.map((m) => m.id)),
   );
+  const prevSoundCashRef = useRef<Record<string, number>>({});
+  const soundCashInitRef = useRef<boolean>(false);
+  const happytimeFiredRef = useRef<boolean>(false);
 
-  // Sync CrazyGames gameplayStart / gameplayStop cleanly (no spam on phase ticks)
-  const isMatchLive = gameState.phase !== 'GAME_OVER';
   useEffect(() => {
-    if (isMatchLive) {
-      sdkGameplayStart();
-    } else {
-      sdkGameplayStop();
-    }
-    return () => {
-      sdkGameplayStop();
-    };
-  }, [isMatchLive]);
-
-  // Block all UI interactions immediately from ad request until ad finishes or errors
-  useEffect(() => {
-    return subscribeCrazyGamesAdPause(setAdPaused);
+    setChatDisabledByPlatform(cgIsChatDisabled());
+    return cgSubscribeSettings((settings) => {
+      if (typeof settings.disableChat === 'boolean') {
+        setChatDisabledByPlatform(settings.disableChat);
+      }
+    });
   }, []);
 
-  // Track incoming chat messages from other players: play notification sound & increment badge when not on Chat tab
+  useEffect(() => {
+    if (chatDisabledByPlatform && mobileTab === 'chat') {
+      setMobileTab('board');
+    }
+  }, [chatDisabledByPlatform, mobileTab]);
+
+  // Zero-render cash change SFX tracker
+  const cashSoundSig = gameState.turnOrder
+    .map((id) => `${id}:${gameState.players[id]?.cash ?? -1}`)
+    .join('|');
+
+  useEffect(() => {
+    if (!soundCashInitRef.current) {
+      const initial: Record<string, number> = {};
+      for (const id of gameState.turnOrder) {
+        const p = gameState.players[id];
+        if (p) initial[id] = p.cash;
+      }
+      prevSoundCashRef.current = initial;
+      soundCashInitRef.current = true;
+      return;
+    }
+
+    let myDelta: number | null = null;
+    let firstDelta: number | null = null;
+    for (const id of gameState.turnOrder) {
+      const p = gameState.players[id];
+      if (!p) continue;
+      const prev = prevSoundCashRef.current[id];
+      if (prev !== undefined && prev !== p.cash) {
+        const diff = p.cash - prev;
+        if (id === myPlayerId) myDelta = diff;
+        if (firstDelta === null) firstDelta = diff;
+      }
+      prevSoundCashRef.current[id] = p.cash;
+    }
+
+    const primaryDelta = myDelta ?? firstDelta;
+    if (primaryDelta !== null) {
+      soundService.play(primaryDelta > 0 ? 'cashGain' : 'cashLoss');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cashSoundSig, room.roomCode, myPlayerId]);
+
+  // Track incoming chat messages from other players
   useEffect(() => {
     if (prevRoomCodeRef.current !== room.roomCode) {
       prevRoomCodeRef.current = room.roomCode;
       processedChatIdsRef.current = new Set(room.chat.map((m) => m.id));
+      soundCashInitRef.current = false;
+      prevSoundCashRef.current = {};
+      happytimeFiredRef.current = false;
       setUnreadChatCount(0);
       return;
     }
+
+    if (chatDisabledByPlatform) return;
 
     const incomingFromOthers = room.chat.filter((msg) => {
       if (processedChatIdsRef.current.has(msg.id)) return false;
@@ -215,14 +488,85 @@ export function GameScreen({
         setUnreadChatCount((prev) => prev + incomingFromOthers.length);
       }
     }
-  }, [room.chat, room.roomCode, myPlayerId]);
+  }, [room.chat, room.roomCode, myPlayerId, chatDisabledByPlatform]);
 
-  // Clear unread chat badge as soon as user opens the Chat tab
   useEffect(() => {
     if (mobileTab === 'chat' && unreadChatCount > 0) {
       setUnreadChatCount(0);
     }
   }, [mobileTab, unreadChatCount]);
+
+  const activeKickVote = room.activeKickVote ?? null;
+
+  useEffect(() => {
+    if (!activeKickVote) {
+      setVoteSubmitting(false);
+    }
+  }, [activeKickVote]);
+
+  const handleStartVoteKick = useCallback(
+    async (targetPlayerId: string) => {
+      if (onStartKickVote) {
+        await onStartKickVote(targetPlayerId);
+        return;
+      }
+      const creds = loadRoomCredentials(room.roomCode);
+      if (!creds) return;
+      getSocket().emit(
+        'room:startKickVote',
+        {
+          roomCode: creds.roomCode,
+          playerId: creds.playerId,
+          sessionToken: creds.sessionToken,
+          targetPlayerId,
+        },
+        (res) => {
+          if (!res.ok) {
+            soundService.play('error');
+            onCopied(res.error);
+          }
+        },
+      );
+    },
+    [onCopied, onStartKickVote, room.roomCode],
+  );
+
+  const handleCastVoteKick = useCallback(
+    async (voteId: string, vote: 'YES' | 'NO') => {
+      if (voteSubmitting) return;
+      setVoteSubmitting(true);
+      try {
+        if (onCastKickVote) {
+          await onCastKickVote(voteId, vote);
+          return;
+        }
+        const creds = loadRoomCredentials(room.roomCode);
+        if (!creds) return;
+        await new Promise<void>((resolve) => {
+          getSocket().emit(
+            'room:castKickVote',
+            {
+              roomCode: creds.roomCode,
+              playerId: creds.playerId,
+              sessionToken: creds.sessionToken,
+              voteId,
+              vote,
+            },
+            (res) => {
+              if (!res.ok) {
+                soundService.play('error');
+                onCopied(res.error);
+              }
+              resolve();
+            },
+          );
+        });
+      } finally {
+        setVoteSubmitting(false);
+      }
+    },
+    [onCastKickVote, onCopied, room.roomCode, voteSubmitting],
+  );
 
   const me = gameState.players[myPlayerId];
   const isHost = room.hostId === myPlayerId;
@@ -241,10 +585,7 @@ export function GameScreen({
   const currentPlayer = gameState.players[currentPlayerId];
   const isMyTurn = currentPlayerId === myPlayerId;
   const activeDeadline = gameState.phase === 'GAME_OVER' ? null : gameState.turnDeadlineAt;
-  const inviteUrl = useMemo(
-    () => createCrazyGamesInviteLink(room.roomCode),
-    [room.roomCode],
-  );
+  const inviteUrl = useMemo(() => cgGetInviteLink(room.roomCode), [room.roomCode]);
 
   const orderedPlayers = useMemo(() => {
     const list: PlayerGameState[] = [];
@@ -287,6 +628,10 @@ export function GameScreen({
     setModal({ kind: 'MORTGAGE' });
   }, []);
 
+  const handleOpenBankLoan = useCallback(() => {
+    setModal({ kind: 'BANK_LOAN' });
+  }, []);
+
   const handleQuickTrade = useCallback((targetPlayerId: string) => {
     setModal({ kind: 'TRADE_CREATE', targetPlayerId });
   }, []);
@@ -295,33 +640,39 @@ export function GameScreen({
     setModal({ kind: 'TRADE_VIEW', tradeId });
   }, []);
 
+  const handleOpenPlayersTab = useCallback(() => {
+    setMobileTab('players');
+  }, []);
+
+  // Dismiss Turn-1 onboarding tip automatically once the player takes any action
+  const handleWrappedAction = useCallback(
+    async (action: GameAction) => {
+      if (!onboardingDismissed) {
+        setOnboardingDismissed(true);
+      }
+      return onAction(action);
+    },
+    [onAction, onboardingDismissed],
+  );
+
   useEffect(() => {
     if (gameState.phase === 'GAME_OVER') {
       setModal({ kind: 'NONE' });
+      if (!happytimeFiredRef.current && me && !me.isBankrupt) {
+        happytimeFiredRef.current = true;
+        cgHappytime();
+      }
     }
-  }, [gameState.phase]);
+  }, [gameState.phase, me]);
 
   const copyInvite = async () => {
-    const freshLink = createCrazyGamesInviteLink(room.roomCode);
-    const ok = await copyTextSafe(freshLink);
-    if (ok) {
-      setCopied(true);
-      onCopied('CrazyGames invite link copied!');
-      window.setTimeout(() => setCopied(false), 1800);
-    } else {
-      onCopied(`Room code: ${room.roomCode}`);
-    }
-  };
-
-  // Navigation action: stop gameplay cleanly and leave without triggering a midgame ad
-  const handleLeaveMidMatch = async () => {
-    if (leavingRoom || adPaused) return;
-    setLeavingRoom(true);
-    sdkGameplayStop();
     try {
-      await onLeaveRoom();
-    } finally {
-      setLeavingRoom(false);
+      await navigator.clipboard.writeText(inviteUrl);
+      setCopied(true);
+      onCopied(inviteUrl === room.roomCode ? `Room code ${room.roomCode} copied!` : 'CrazyGames invite link copied!');
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      onCopied(`Room code: ${room.roomCode}`);
     }
   };
 
@@ -330,6 +681,13 @@ export function GameScreen({
     gameState.phase === 'WAITING_FOR_ROLL' &&
     Boolean(me?.inJail) &&
     dismissedJailTurn !== gameState.turnNumber;
+
+  const showOnboardingTip =
+    !onboardingDismissed &&
+    gameState.turnNumber <= 1 &&
+    isMyTurn &&
+    gameState.phase === 'WAITING_FOR_ROLL' &&
+    !me?.inJail;
 
   const currentDebtSig = gameState.pendingDebt
     ? `${gameState.pendingDebt.debtorId}:${gameState.pendingDebt.amount}:${gameState.turnNumber}:${gameState.pendingDebt.reason}`
@@ -344,6 +702,7 @@ export function GameScreen({
     gameState.phase === 'DEBT_RESOLUTION' &&
     gameState.pendingDebt?.debtorId === myPlayerId &&
     modal.kind !== 'MORTGAGE' &&
+    modal.kind !== 'BANK_LOAN' &&
     modal.kind !== 'DEED' &&
     modal.kind !== 'BUILD_ASSETS' &&
     modal.kind !== 'TRADE_CREATE' &&
@@ -368,11 +727,21 @@ export function GameScreen({
         pendingCard={gameState.pendingCard}
         drawerName={gameState.players[gameState.pendingCard.drawnByPlayerId]?.nickname ?? 'Player'}
         isMyCard={gameState.pendingCard.drawnByPlayerId === myPlayerId}
-        onAction={onAction}
+        onAction={handleWrappedAction}
       />
     );
   } else if (isMyTaxBannerActive && gameState.pendingTax) {
-    activeEventBanner = <TaxModal pendingTax={gameState.pendingTax} onAction={onAction} />;
+    activeEventBanner = <TaxModal pendingTax={gameState.pendingTax} onAction={handleWrappedAction} />;
+  } else if (activeKickVote && gameState.phase !== 'GAME_OVER') {
+    activeEventBanner = (
+      <KickVoteBanner
+        activeKickVote={activeKickVote}
+        serverNow={room.serverNow}
+        myPlayerId={myPlayerId}
+        voteSubmitting={voteSubmitting}
+        onCastVote={(voteId, vote) => void handleCastVoteKick(voteId, vote)}
+      />
+    );
   } else if (tradeBanner) {
     activeEventBanner = (
       <TradeNotificationBanner
@@ -417,9 +786,34 @@ export function GameScreen({
         onClose={() => setDismissedJailTurn(gameState.turnNumber)}
       />
     );
+  } else if (showOnboardingTip) {
+    activeEventBanner = (
+      <div className="inline-event-banner event-onboarding" role="status">
+        <div className="inline-event-copy">
+          <div className="inline-event-eyebrow">Quick Tip</div>
+          <div className="inline-event-title">Roll Dice to start, then Buy or Auction properties</div>
+          <p className="inline-event-desc">
+            Tap any tile anytime to inspect rent tables &amp; complete color sets to build houses.
+          </p>
+        </div>
+        <div className="inline-event-actions">
+          <button
+            type="button"
+            className="btn btn-secondary btn-xs"
+            onClick={() => setOnboardingDismissed(true)}
+          >
+            Got it
+          </button>
+        </div>
+      </div>
+    );
   }
 
   const bannerHandlesPhaseAction = isCardBannerActive || isMyTaxBannerActive;
+
+  const mobileNavTabs: MobileDrawerTab[] = chatDisabledByPlatform
+    ? ['board', 'players', 'log']
+    : ['board', 'players', 'chat', 'log'];
 
   return (
     <div className="game-shell">
@@ -447,17 +841,7 @@ export function GameScreen({
         </div>
 
         <div className="mobile-hud-actions">
-          <GrantExtraTimeButton gameState={gameState} myPlayerId={myPlayerId} onAction={onAction} compact />
-          {mobileTab === 'board' && (
-            <button
-              type="button"
-              className={`btn btn-xs ${mobileZoomed ? 'btn-primary' : 'btn-secondary'}`}
-              onClick={() => setMobileZoomed((z) => !z)}
-              title="Toggle board zoom for closer reading"
-            >
-              {mobileZoomed ? 'Fit' : 'Zoom'}
-            </button>
-          )}
+          <GrantExtraTimeButton gameState={gameState} myPlayerId={myPlayerId} onAction={handleWrappedAction} compact />
           <button
             type="button"
             className="icon-btn mobile-hud-icon-btn"
@@ -479,56 +863,27 @@ export function GameScreen({
         </div>
       </header>
 
-      {/* MOBILE BOARD LIVE PLAYER CASH STRIP (ALWAYS VISIBLE ON BOARD TAB) */}
-      {mobileTab === 'board' && orderedPlayers.length > 0 && (
-        <div className="mobile-cash-strip" role="region" aria-label="All players live cash">
-          {orderedPlayers.map((player) => {
-            const isTurn = player.id === currentPlayerId && gameState.phase !== 'GAME_OVER';
-            const isSelf = player.id === myPlayerId;
-            const isLowCash = !player.isBankrupt && player.cash < 100;
-            return (
-              <button
-                key={player.id}
-                type="button"
-                className={`mobile-cash-chip ${isTurn ? 'is-turn' : ''} ${isSelf ? 'is-self' : ''} ${player.isBankrupt ? 'is-bankrupt' : ''}`}
-                style={{ '--chip-color': player.color } as CSSProperties}
-                onClick={() => setMobileTab('players')}
-                title={`${player.nickname}: $${player.cash.toLocaleString()} — tap for details`}
-                aria-label={`${player.nickname}${isSelf ? ' (You)' : ''}, ${
-                  player.isBankrupt ? 'Bankrupt' : `$${player.cash.toLocaleString()}`
-                }`}
-              >
-                <span className="mobile-cash-token" aria-hidden="true">
-                  <TokenEmojiGlyph emoji={player.tokenEmoji} size={13} />
-                </span>
-                <span className="mobile-cash-info">
-                  <span className="mobile-cash-name">
-                    {isSelf ? 'You' : player.nickname}
-                    {player.inJail && !player.isBankrupt ? ' 🔒' : ''}
-                  </span>
-                  <span
-                    className={`mobile-cash-amount ${
-                      player.isBankrupt ? 'is-out' : isLowCash ? 'is-low' : ''
-                    }`}
-                  >
-                    {player.isBankrupt ? 'OUT' : `$${player.cash.toLocaleString()}`}
-                  </span>
-                </span>
-              </button>
-            );
-          })}
-        </div>
+      {/* ISOLATED MOBILE LIVE PLAYER CASH STRIP */}
+      {mobileTab === 'board' && (
+        <MobileCashStrip
+          roomCode={room.roomCode}
+          orderedPlayers={orderedPlayers}
+          currentPlayerId={currentPlayerId}
+          myPlayerId={myPlayerId}
+          isGameOver={gameState.phase === 'GAME_OVER'}
+          onOpenPlayersTab={handleOpenPlayersTab}
+        />
       )}
 
-      {/* LEFT RAIL: Brand Bar, Room Info, Room/Team Quick Chat */}
+      {/* LEFT RAIL */}
       <aside
         className={`game-rail rail-left ${
           mobileTab === 'chat' || mobileTab === 'log' ? 'mobile-active' : 'mobile-hidden'
         }`}
       >
         <div className="panel-card game-brand-bar">
-          <CapitalLoopLogo variant="compact" size={22} />
-          <div className="game-brand-actions">
+          <CapitalLoopLogo variant="compact" size={26} />
+          <div style={{ display: 'flex', gap: 4 }}>
             <button
               type="button"
               className="icon-btn"
@@ -536,42 +891,33 @@ export function GameScreen({
               onClick={onToggleTheme}
               aria-label="Toggle theme"
             >
-              <SunMoonIcon isLight={themeMode === 'light'} size={13} />
+              <SunMoonIcon isLight={themeMode === 'light'} size={14} />
             </button>
             <button
               type="button"
               className="icon-btn"
-              title="Rules & Info"
-              aria-label="Rules and Info"
+              title="Rules & Guide"
               onClick={() => onOpenInfo('rules')}
             >
-              <InfoIcon size={13} />
+              <InfoIcon size={14} />
             </button>
-            <button
-              type="button"
-              className="icon-btn"
-              title="Theme Customizer"
-              aria-label="Theme Customizer"
-              onClick={onOpenTheme}
-            >
-              <PaletteIcon size={13} />
+            <button type="button" className="icon-btn" title="Theme Customizer" onClick={onOpenTheme}>
+              <PaletteIcon size={14} />
             </button>
-            <AudioControlPopover compact />
+            <AudioControlPopover />
           </div>
         </div>
 
-        <div className="panel-card" style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.78rem' }}>
+        <div className="panel-card" style={{ padding: 9, display: 'flex', flexDirection: 'column', gap: 7 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.75rem' }}>
             <span style={{ color: 'var(--text-secondary)', fontWeight: 700 }}>
-              {room.visibility === 'PUBLIC_MATCH' ? 'Play Online' : 'Invite Friends'}
+              {room.visibility === 'PUBLIC_MATCH' ? 'Online Match' : 'Invite Friends'}
             </span>
             <span className="badge-pill">{room.roomCode}</span>
           </div>
           {room.visibility !== 'PUBLIC_MATCH' && (
             <div className="invite-url-row">
-              <span className="invite-url-text" title={inviteUrl}>
-                {inviteUrl}
-              </span>
+              <span className="invite-url-text">{inviteUrl}</span>
               <button
                 type="button"
                 className={`btn btn-copy btn-xs ${copied ? 'is-copied' : ''}`}
@@ -590,20 +936,19 @@ export function GameScreen({
               onClick={() => setModal({ kind: 'SETTINGS_VIEW' })}
             >
               <SettingsIcon size={13} />
-              View settings
+              Settings
             </button>
             <button
               type="button"
               className="btn btn-ghost btn-xs"
-              disabled={leavingRoom || adPaused}
-              onClick={() => void handleLeaveMidMatch()}
+              onClick={() => void onLeaveRoom()}
             >
-              {leavingRoom ? 'Leaving...' : 'Leave'}
+              Leave
             </button>
           </div>
         </div>
 
-        {mobileTab === 'log' ? (
+        {mobileTab === 'log' || chatDisabledByPlatform ? (
           <div className="panel-card chat-panel">
             <div className="section-heading">
               <span>Activity Log</span>
@@ -626,14 +971,14 @@ export function GameScreen({
           gameState={gameState}
           myPlayerId={myPlayerId}
           isRollingDice={isRollingDice}
-          mobileZoomed={mobileZoomed}
           inlineEventBanner={activeEventBanner}
           bannerHandlesPhaseAction={bannerHandlesPhaseAction}
-          onAction={onAction}
+          onAction={handleWrappedAction}
           onInspectTile={handleInspectTile}
           onOpenBuild={handleOpenBuild}
           onOpenTrade={handleOpenTrade}
           onOpenMortgage={handleOpenMortgage}
+          onOpenBankLoan={handleOpenBankLoan}
         />
       </main>
 
@@ -650,10 +995,11 @@ export function GameScreen({
           <ActionBar
             gameState={gameState}
             myPlayerId={myPlayerId}
-            onAction={onAction}
+            onAction={handleWrappedAction}
             onOpenBuild={handleOpenBuild}
             onOpenTrade={handleOpenTrade}
             onOpenMortgage={handleOpenMortgage}
+            onOpenBankLoan={handleOpenBankLoan}
           />
         </div>
       )}
@@ -662,12 +1008,55 @@ export function GameScreen({
       <aside
         className={`game-rail rail-right ${mobileTab === 'players' ? 'mobile-active' : 'mobile-hidden'}`}
       >
+        {/* Compact Landscape Toolbar (Only visible on <= 880px landscape like 821x462 where left rail hides) */}
+        <div className="panel-card compact-landscape-toolbar">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            <AudioControlPopover compact />
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={onToggleTheme}
+              aria-label="Toggle theme"
+            >
+              <SunMoonIcon isLight={themeMode === 'light'} size={13} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => setModal({ kind: 'SETTINGS_VIEW' })}
+              aria-label="Room settings"
+            >
+              <SettingsIcon size={13} />
+            </button>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            {room.visibility !== 'PUBLIC_MATCH' && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={() => void copyInvite()}
+              >
+                {copied ? 'Copied' : 'Invite'}
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-ghost btn-xs"
+              onClick={() => void onLeaveRoom()}
+            >
+              Leave
+            </button>
+          </div>
+        </div>
+
         <PlayerListPanel
           gameState={gameState}
           hostId={room.hostId}
           myPlayerId={myPlayerId}
+          hasActiveKickVote={Boolean(activeKickVote)}
           onQuickTrade={handleQuickTrade}
-          onKickPlayer={(targetId) => void onKickPlayer(targetId)}
+          onVoteKickPlayer={(targetId) => void handleStartVoteKick(targetId)}
+          onOpenBankLoan={handleOpenBankLoan}
         />
 
         <div className="panel-card trades-quick-panel">
@@ -687,11 +1076,11 @@ export function GameScreen({
           </div>
 
           {pendingTrades.length === 0 ? (
-            <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>
-              No pending trade offers. Use the central Trade button to send one.
+            <div style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>
+              No pending trades. Use Trade to negotiate deals.
             </div>
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 5, maxHeight: 130, overflowY: 'auto' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 5, maxHeight: 120, overflowY: 'auto' }}>
               {pendingTrades.map((trade) => {
                 const proposer = gameState.players[trade.proposerId];
                 const recipient = gameState.players[trade.recipientId];
@@ -705,7 +1094,7 @@ export function GameScreen({
                       <span
                         style={{
                           fontWeight: 700,
-                          fontSize: '0.76rem',
+                          fontSize: '0.75rem',
                           overflow: 'hidden',
                           textOverflow: 'ellipsis',
                           whiteSpace: 'nowrap',
@@ -713,7 +1102,7 @@ export function GameScreen({
                       >
                         {proposer?.nickname} → {recipient?.nickname}
                       </span>
-                      <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>
+                      <span style={{ fontSize: '0.67rem', color: 'var(--text-muted)' }}>
                         ${trade.offered.cash} / {trade.offered.propertyIds.length} prop ⇄ $
                         {trade.requested.cash} / {trade.requested.propertyIds.length} prop
                       </span>
@@ -735,12 +1124,12 @@ export function GameScreen({
         <div className="panel-card properties-panel">
           <div className="section-heading">
             <span>My Portfolio ({myProperties.length})</span>
-            <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Tap to inspect</span>
+            <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>Tap to inspect</span>
           </div>
 
           <div className="properties-list">
             {myProperties.length === 0 ? (
-              <div style={{ color: 'var(--text-muted)', fontSize: '0.78rem', textAlign: 'center', marginTop: 12 }}>
+              <div style={{ color: 'var(--text-muted)', fontSize: '0.76rem', textAlign: 'center', marginTop: 10 }}>
                 No properties owned yet
               </div>
             ) : (
@@ -791,7 +1180,7 @@ export function GameScreen({
 
       {/* MOBILE BOTTOM NAVIGATION BAR */}
       <nav className="mobile-drawer-bar" aria-label="Mobile navigation">
-        {(['board', 'players', 'chat', 'log'] as MobileDrawerTab[]).map((tab) => {
+        {mobileNavTabs.map((tab) => {
           const hasChatUnread = tab === 'chat' && unreadChatCount > 0;
           const label =
             tab === 'players' && pendingTrades.length > 0
@@ -814,43 +1203,14 @@ export function GameScreen({
         })}
       </nav>
 
-      {/* AD PAUSE OVERLAY (BLOCKS ALL INPUT FROM AD REQUEST UNTIL AD ENDS/ERRORS) */}
-      {adPaused && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Game paused for advertisement"
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 9999,
-            background: 'rgba(11, 7, 24, 0.84)',
-            backdropFilter: 'blur(8px)',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 10,
-            color: '#f8fafc',
-            textAlign: 'center',
-            padding: 20,
-          }}
-        >
-          <strong style={{ fontSize: '1.1rem', letterSpacing: '0.02em' }}>Game Paused</strong>
-          <span style={{ fontSize: '0.84rem', opacity: 0.78 }}>
-            Resuming automatically right after the ad finishes...
-          </span>
-        </div>
-      )}
-
-      {/* ESSENTIAL INTERACTIVE MODALS */}
+      {/* MODALS */}
       <Suspense fallback={<div className="modal-lazy-fallback" />}>
         {gameState.phase === 'AUCTION_ACTIVE' && gameState.activeAuction && (
           <AuctionModal
             auction={gameState.activeAuction}
             gameState={gameState}
             myPlayerId={myPlayerId}
-            onAction={onAction}
+            onAction={handleWrappedAction}
           />
         )}
 
@@ -859,7 +1219,7 @@ export function GameScreen({
             gameState={gameState}
             myPlayerId={myPlayerId}
             debt={gameState.pendingDebt}
-            onAction={onAction}
+            onAction={handleWrappedAction}
             onOpenLiquidation={() => setModal({ kind: 'MORTGAGE' })}
             onClose={() => {
               setDismissedDebtSig(currentDebtSig);
@@ -881,7 +1241,7 @@ export function GameScreen({
             tileId={modal.tileId}
             gameState={gameState}
             myPlayerId={myPlayerId}
-            onAction={onAction}
+            onAction={handleWrappedAction}
             onClose={() => setModal({ kind: 'NONE' })}
           />
         )}
@@ -890,7 +1250,7 @@ export function GameScreen({
           <BuildAssetsModal
             gameState={gameState}
             myPlayerId={myPlayerId}
-            onAction={onAction}
+            onAction={handleWrappedAction}
             onClose={() => setModal({ kind: 'NONE' })}
           />
         )}
@@ -901,7 +1261,7 @@ export function GameScreen({
             myPlayerId={myPlayerId}
             mode="CREATE"
             initialTargetPlayerId={modal.targetPlayerId}
-            onAction={onAction}
+            onAction={handleWrappedAction}
             onClose={() => setModal({ kind: 'NONE' })}
           />
         )}
@@ -912,7 +1272,7 @@ export function GameScreen({
             myPlayerId={myPlayerId}
             mode="VIEW"
             existingTrade={activeTradeForView}
-            onAction={onAction}
+            onAction={handleWrappedAction}
             onClose={() => setModal({ kind: 'NONE' })}
           />
         )}
@@ -921,7 +1281,16 @@ export function GameScreen({
           <MortgageModal
             gameState={gameState}
             myPlayerId={myPlayerId}
-            onAction={onAction}
+            onAction={handleWrappedAction}
+            onClose={() => setModal({ kind: 'NONE' })}
+          />
+        )}
+
+        {modal.kind === 'BANK_LOAN' && (
+          <BankLoanModal
+            gameState={gameState}
+            myPlayerId={myPlayerId}
+            onAction={handleWrappedAction}
             onClose={() => setModal({ kind: 'NONE' })}
           />
         )}
@@ -930,7 +1299,7 @@ export function GameScreen({
           <BankruptcyModal
             gameState={gameState}
             myPlayerId={myPlayerId}
-            onAction={onAction}
+            onAction={handleWrappedAction}
             onOpenLiquidation={() => setModal({ kind: 'MORTGAGE' })}
             onClose={() => setModal({ kind: 'NONE' })}
           />
