@@ -44,6 +44,11 @@ interface CrazyGamesSDKv3 {
   ad: {
     requestAd: (type: 'midgame' | 'rewarded', callbacks?: CrazyGamesAdCallbacks) => void;
   };
+  banner?: {
+    requestResponsiveBanner?: (containerId: string) => Promise<void> | void;
+    clearBanner?: (containerId: string) => void;
+    clearAllBanners?: () => void;
+  };
   user?: {
     isUserAccountAvailable?: boolean;
     getUser?: () => Promise<CrazyGamesUser | null>;
@@ -96,13 +101,11 @@ export async function initCrazyGamesSdk(): Promise<boolean> {
     }
     try {
       await sdk.init();
-      // On non-CrazyGames domains (like Railway preview), SDK resolves init()
-      // with environment === 'disabled' and throws whenever sdk.game / sdk.ad / sdk.user are read.
       if (sdk.environment === 'disabled') {
         initialized = false;
         return false;
       }
-      // Verify sdk.game getter is actually accessible before marking SDK ready
+      // Verify sdk.game getter does not throw on restricted domains
       void sdk.game;
       initialized = true;
       return true;
@@ -131,7 +134,7 @@ export function cgLoadingStart(): void {
       sdk.game.sdkGameLoadingStart();
     }
   } catch {
-    // Safe fallback when SDK is disabled or unavailable
+    // Safe fallback
   }
 }
 
@@ -316,6 +319,40 @@ export async function cgGetGuestDisplayName(): Promise<string | null> {
     return raw && raw.length >= 2 ? raw.slice(0, 18) : null;
   } catch {
     return null;
+  }
+}
+
+export async function cgRequestResponsiveBanner(containerId: string): Promise<boolean> {
+  const sdk = getActiveSdk();
+  if (!sdk) return false;
+  try {
+    if (typeof sdk.banner?.requestResponsiveBanner !== 'function') {
+      return false;
+    }
+    await sdk.banner.requestResponsiveBanner(containerId);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function cgClearBanner(containerId: string): void {
+  const sdk = getActiveSdk();
+  if (!sdk) return;
+  try {
+    sdk.banner?.clearBanner?.(containerId);
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
+export function cgClearAllBanners(): void {
+  const sdk = getActiveSdk();
+  if (!sdk) return;
+  try {
+    sdk.banner?.clearAllBanners?.();
+  } catch {
+    // Ignore cleanup errors
   }
 }
 
