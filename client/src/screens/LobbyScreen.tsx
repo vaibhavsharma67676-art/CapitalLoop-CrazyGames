@@ -9,7 +9,7 @@ import {
   type PartialGameSettings,
   type PrivateRoomSnapshot,
 } from '@capitalloop/shared';
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { CapitalLoopLogo } from '../assets/CapitalLoopLogo';
 import {
   CheckIcon,
@@ -22,16 +22,16 @@ import {
   SunMoonIcon,
   UnlockIcon,
 } from '../assets/icons';
-import { TokenEmojiGlyph } from '../assets/tokenShapes';
+import { EmojiPlayerToken } from '../assets/tokenShapes';
 import { AudioControlPopover } from '../components/AudioControlPopover';
 import { ChatPanel } from '../components/ChatPanel';
-import { EmojiPicker } from '../components/EmojiPicker';
 import { SettingsPanel } from '../components/SettingsPanel';
 import type { InfoModalTab } from '../modals/AboutLegalModal';
 import {
-  createCrazyGamesInviteLink,
-  hideCrazyGamesInviteButton,
-  showCrazyGamesInviteButton,
+  cgGetInviteLink,
+  cgIsChatDisabled,
+  cgSubscribeSettings,
+  initCrazyGamesSdk,
 } from '../services/crazyGamesSdk';
 import { soundService } from '../services/soundService';
 import type { ThemeMode } from '../types/theme';
@@ -48,34 +48,6 @@ function getLobbyTeamMeta(teamId: string | null | undefined) {
   const preset = TEAM_COLOR_PRESETS.find((tp) => tp.id === teamId);
   if (preset) return preset;
   return getTeamPreset(teamId);
-}
-
-async function copyTextSafe(text: string): Promise<boolean> {
-  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      // Fall through to legacy textarea copy inside restricted iframes
-    }
-  }
-
-  if (typeof document === 'undefined') return false;
-  try {
-    const textarea = document.createElement('textarea');
-    textarea.value = text;
-    textarea.setAttribute('readonly', '');
-    textarea.style.position = 'fixed';
-    textarea.style.opacity = '0';
-    textarea.style.pointerEvents = 'none';
-    document.body.appendChild(textarea);
-    textarea.select();
-    const ok = document.execCommand('copy');
-    document.body.removeChild(textarea);
-    return ok;
-  } catch {
-    return false;
-  }
 }
 
 function ChatBubbleIcon({ size = 14 }: { size?: number }) {
@@ -106,7 +78,6 @@ interface LobbyScreenProps {
   onUpdateSettings: (patch: PartialGameSettings) => Promise<void>;
   onToggleLock: (isLocked: boolean) => Promise<void>;
   onKickPlayer: (targetPlayerId: string) => Promise<void>;
-  /** Host assigns a player (human or bot) to a team (TEAM mode only). */
   onAssignTeam: (targetPlayerId: string, teamId: string | null) => Promise<void>;
   onAddBot: (difficulty: BotDifficulty, nickname?: string) => Promise<boolean>;
   onRemoveBot: (botId: string) => Promise<boolean>;
@@ -144,6 +115,9 @@ export function LobbyScreen({
   const [newBotDifficulty, setNewBotDifficulty] = useState<BotDifficulty>('MEDIUM');
   const [addingBot, setAddingBot] = useState(false);
   const [unreadChatCount, setUnreadChatCount] = useState<number>(0);
+  const [chatDisabledByPlatform, setChatDisabledByPlatform] = useState<boolean>(() =>
+    cgIsChatDisabled(),
+  );
 
   const lobbyChatWrapRef = useRef<HTMLDivElement | null>(null);
   const isChatVisibleRef = useRef<boolean>(false);
@@ -152,21 +126,28 @@ export function LobbyScreen({
     new Set(room.chat.map((m) => m.id)),
   );
 
-  // Sync CrazyGames floating invite button for open private rooms
+  // Sync CrazyGames disableChat setting cleanly even if SDK finishes initializing after mount
   useEffect(() => {
-    const canInvite = room.visibility !== 'PUBLIC_MATCH' && !room.isLocked;
-    if (canInvite) {
-      showCrazyGamesInviteButton(room.roomCode);
-    } else {
-      hideCrazyGamesInviteButton();
-    }
+    let unsubscribe = () => {};
+    let active = true;
+    void initCrazyGamesSdk().then(() => {
+      if (!active) return;
+      setChatDisabledByPlatform(cgIsChatDisabled());
+      unsubscribe = cgSubscribeSettings((settings) => {
+        if (typeof settings.disableChat === 'boolean') {
+          setChatDisabledByPlatform(settings.disableChat);
+        }
+      });
+    });
     return () => {
-      hideCrazyGamesInviteButton();
+      active = false;
+      unsubscribe();
     };
-  }, [room.roomCode, room.visibility, room.isLocked]);
+  }, []);
 
-  // Detect whether the Lobby chat box is currently visible in the viewport
+  // Detect whether the Lobby Quick Chat box is currently visible in the viewport
   useEffect(() => {
+    if (chatDisabledByPlatform) return;
     const el = lobbyChatWrapRef.current;
     if (!el || typeof IntersectionObserver === 'undefined') return;
 
@@ -185,9 +166,9 @@ export function LobbyScreen({
 
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
+  }, [chatDisabledByPlatform]);
 
-  // Play notification sound on incoming Lobby chat messages & increment unread count if chat isn't visible
+  // Play notification sound on incoming Lobby quick-chat messages
   useEffect(() => {
     if (prevRoomCodeRef.current !== room.roomCode) {
       prevRoomCodeRef.current = room.roomCode;
@@ -195,6 +176,8 @@ export function LobbyScreen({
       setUnreadChatCount(0);
       return;
     }
+
+    if (chatDisabledByPlatform) return;
 
     const incomingFromOthers = room.chat.filter((msg) => {
       if (processedChatIdsRef.current.has(msg.id)) return false;
@@ -208,7 +191,7 @@ export function LobbyScreen({
         setUnreadChatCount((prev) => prev + incomingFromOthers.length);
       }
     }
-  }, [room.chat, room.roomCode, myPlayerId]);
+  }, [room.chat, room.roomCode, myPlayerId, chatDisabledByPlatform]);
 
   const handleJumpToChat = () => {
     setUnreadChatCount(0);
@@ -222,24 +205,16 @@ export function LobbyScreen({
   const isHost = room.hostId === myPlayerId;
   const isTeamMode = room.settings.gameMode === 'TEAM';
   const myTeamMeta = isTeamMode ? getLobbyTeamMeta(me?.teamId) : null;
-
-  const inviteUrl = useMemo(
-    () => createCrazyGamesInviteLink(room.roomCode),
-    [room.roomCode],
-  );
+  const inviteUrl = useMemo(() => cgGetInviteLink(room.roomCode), [room.roomCode]);
 
   const usedColors = new Set(
     room.players.filter((p) => p.id !== myPlayerId).map((p) => p.color.toLowerCase()),
-  );
-  const takenEmojis = new Set(
-    room.players.filter((p) => p.id !== myPlayerId).map((p) => p.tokenEmoji),
   );
 
   const allGuestsReady = room.players
     .filter((p) => !p.isHost && !p.isBot)
     .every((p) => p.isReady);
 
-  // In TEAM mode, if everyone has a manual team assigned, require at least 2 distinct teams
   const allAssignedTeams = room.players.every((p) => Boolean(p.teamId));
   const distinctTeamCount = new Set(room.players.map((p) => p.teamId).filter(Boolean)).size;
   const invalidSingleTeam = isTeamMode && allAssignedTeams && distinctTeamCount < 2;
@@ -249,13 +224,16 @@ export function LobbyScreen({
   const canAddMoreBots = isHost && room.players.length < room.settings.maxPlayers;
 
   const copyInvite = async () => {
-    const freshLink = createCrazyGamesInviteLink(room.roomCode);
-    const ok = await copyTextSafe(freshLink);
-    if (ok) {
+    try {
+      await navigator.clipboard.writeText(inviteUrl);
       setCopied(true);
-      onCopied('CrazyGames invite link copied!');
+      onCopied(
+        inviteUrl === room.roomCode
+          ? `Room code ${room.roomCode} copied!`
+          : 'CrazyGames invite link copied!',
+      );
       window.setTimeout(() => setCopied(false), 2000);
-    } else {
+    } catch {
       onCopied(`Room code: ${room.roomCode}`);
     }
   };
@@ -274,10 +252,10 @@ export function LobbyScreen({
     <div className="lobby-screen">
       <header className="panel-card lobby-header">
         <div className="lobby-header-brand">
-          <CapitalLoopLogo variant="compact" size={30} />
+          <CapitalLoopLogo variant="compact" size={28} />
           <span className="badge-pill">
             {room.isLocked ? <LockIcon size={12} /> : <UnlockIcon size={12} />}
-            {room.visibility === 'PUBLIC_MATCH' ? 'Play Online' : 'Private Lobby'}
+            {room.visibility === 'PUBLIC_MATCH' ? 'Online Match' : 'Private Lobby'}
           </span>
           {isTeamMode && (
             <span className="badge-pill" style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}>
@@ -287,16 +265,18 @@ export function LobbyScreen({
         </div>
 
         <div className="lobby-header-actions">
-          <button
-            type="button"
-            className={`btn btn-secondary btn-sm lobby-chat-jump-btn ${unreadChatCount > 0 ? 'has-unread' : ''}`}
-            onClick={handleJumpToChat}
-            aria-label={unreadChatCount > 0 ? `Chat, ${unreadChatCount} unread messages` : 'Jump to Lobby Chat'}
-            title="Jump to Quick Chat"
-          >
-            <ChatBubbleIcon size={14} />
-            <span>{unreadChatCount > 0 ? `Chat (${unreadChatCount})` : 'Chat'}</span>
-          </button>
+          {!chatDisabledByPlatform && (
+            <button
+              type="button"
+              className={`btn btn-secondary btn-sm lobby-chat-jump-btn ${unreadChatCount > 0 ? 'has-unread' : ''}`}
+              onClick={handleJumpToChat}
+              aria-label={unreadChatCount > 0 ? `Chat, ${unreadChatCount} unread messages` : 'Jump to Quick Chat'}
+              title="Jump to Quick Chat"
+            >
+              <ChatBubbleIcon size={14} />
+              <span>{unreadChatCount > 0 ? `Chat (${unreadChatCount})` : 'Chat'}</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -310,9 +290,9 @@ export function LobbyScreen({
           <button
             type="button"
             className="icon-btn"
-            title="Rules & Info"
+            title="Rules & Guide"
             onClick={() => onOpenInfo('rules')}
-            aria-label="Rules and Info"
+            aria-label="Rules and Guide"
           >
             <InfoIcon size={15} />
           </button>
@@ -350,7 +330,7 @@ export function LobbyScreen({
               }
               onClick={() => void onStartGame()}
             >
-              Start Game ({room.players.length}/{room.settings.maxPlayers})
+              Start Match ({room.players.length}/{room.settings.maxPlayers})
             </button>
           ) : (
             <button
@@ -369,14 +349,17 @@ export function LobbyScreen({
         </div>
       </header>
 
-      <div className="lobby-grid">
-        {/* Left Column: Invite, Players, Team Assignment, AI Bots & Avatar Picker */}
+      <div
+        className="lobby-grid"
+        style={chatDisabledByPlatform ? { gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.15fr)' } : undefined}
+      >
+        {/* Left Column: Invite, Players, Team Assignment, AI Bots & Token Color Picker */}
         <section className="panel-card lobby-section">
           {room.visibility !== 'PUBLIC_MATCH' && (
             <div className="invite-box">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                 <span style={{ fontSize: '0.74rem', color: 'var(--text-secondary)', fontWeight: 700 }}>
-                  PRIVATE ROOM CODE
+                  INVITE ROOM CODE
                 </span>
                 <span className="invite-code-big">{room.roomCode}</span>
               </div>
@@ -390,7 +373,7 @@ export function LobbyScreen({
                   onClick={() => void copyInvite()}
                 >
                   {copied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-                  {copied ? 'Copied' : 'Copy Invite'}
+                  {copied ? 'Copied' : 'Copy Link'}
                 </button>
               </div>
             </div>
@@ -425,7 +408,7 @@ export function LobbyScreen({
                 }}
               >
                 <strong>Team Rules:</strong> $0 teammate rent • Shared color sets for building •
-                Whole team wins together • Private Team Quick Chat enabled.
+                Whole team wins together • Team Quick Chat enabled.
               </div>
             )}
 
@@ -443,13 +426,7 @@ export function LobbyScreen({
                     }
                   >
                     <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-                      <span
-                        className="player-avatar-dot player-avatar-emoji"
-                        style={{ '--token-color': player.color } as CSSProperties}
-                        aria-hidden="true"
-                      >
-                        <TokenEmojiGlyph emoji={player.tokenEmoji} size={18} />
-                      </span>
+                      <EmojiPlayerToken color={player.color} size={32} />
                       <div style={{ minWidth: 0 }}>
                         <div
                           style={{
@@ -464,7 +441,7 @@ export function LobbyScreen({
                           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                             {player.nickname}
                           </span>
-                          {player.isHost && <CrownIcon size={13} style={{ color: '#facc15' }} />}
+                          {player.isHost && <CrownIcon size={13} style={{ color: '#fbbf24' }} />}
                           {player.isBot && (
                             <span className="bot-pill">
                               <RobotIcon size={11} />
@@ -598,37 +575,20 @@ export function LobbyScreen({
           {me && (
             <div className="lobby-token-customizer">
               <div className="token-customizer-heading">
-                <div className="setting-label">Your Token &amp; Color</div>
+                <div className="setting-label">Your Token Color</div>
                 <span className="token-customizer-hint">
-                  Pick any emoji + your color — it syncs to every player instantly.
+                  Choose your CapitalLoop token color — syncs instantly on the board.
                 </span>
               </div>
 
               <div className="token-preview-row">
-                <span
-                  className="player-avatar-dot player-avatar-emoji token-preview-badge"
-                  style={{ '--token-color': me.color, width: 44, height: 44 } as CSSProperties}
-                  aria-hidden="true"
-                >
-                  <TokenEmojiGlyph emoji={me.tokenEmoji} size={26} />
-                </span>
+                <EmojiPlayerToken color={me.color} size={46} />
                 <span className="token-preview-text">
                   Your token is{' '}
-                  <span style={{ color: me.color, fontWeight: 700 }}>{colorNameFor(me.color)}</span>{' '}
-                  ring.
+                  <span style={{ color: me.color, fontWeight: 700 }}>{colorNameFor(me.color)}</span>.
                 </span>
               </div>
 
-              <div className="setting-label" style={{ marginTop: 4 }}>
-                Token Emoji
-              </div>
-              <EmojiPicker
-                selected={me.tokenEmoji}
-                onSelect={(emoji) => void onUpdateProfile({ tokenEmoji: emoji })}
-                takenEmojis={takenEmojis}
-              />
-
-              <div className="setting-label">Your Token Color</div>
               <div className="color-swatch-grid">
                 {PLAYER_COLOR_PRESETS.map((preset) => {
                   const selected = me.color.toLowerCase() === preset.hex.toLowerCase();
@@ -650,7 +610,7 @@ export function LobbyScreen({
           )}
         </section>
 
-        {/* Center Column: Mobile-Portrait-Safe Scrollable Game Settings */}
+        {/* Center Column: Scrollable Game Settings */}
         <section className="panel-card lobby-section lobby-settings-section">
           <h3 className="section-heading">
             <span>Game Settings</span>
@@ -668,21 +628,23 @@ export function LobbyScreen({
           </div>
         </section>
 
-        {/* Right Column: Room & Team Quick Chat */}
-        <div
-          ref={lobbyChatWrapRef}
-          className="lobby-chat-wrap"
-          onClick={() => {
-            if (unreadChatCount > 0) setUnreadChatCount(0);
-          }}
-        >
-          <ChatPanel
-            messages={room.chat}
-            onSend={onSendChat}
-            isTeamMode={isTeamMode}
-            myTeam={myTeamMeta}
-          />
-        </div>
+        {/* Right Column: Moderation-Safe Quick Chat */}
+        {!chatDisabledByPlatform && (
+          <div
+            ref={lobbyChatWrapRef}
+            className="lobby-chat-wrap"
+            onClick={() => {
+              if (unreadChatCount > 0) setUnreadChatCount(0);
+            }}
+          >
+            <ChatPanel
+              messages={room.chat}
+              onSend={onSendChat}
+              isTeamMode={isTeamMode}
+              myTeam={myTeamMeta}
+            />
+          </div>
+        )}
       </div>
     </div>
   );
