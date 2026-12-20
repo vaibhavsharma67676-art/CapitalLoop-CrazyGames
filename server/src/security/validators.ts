@@ -18,40 +18,6 @@ const roomCodeRegex = new RegExp(`^[${ROOM_CODE_ALPHABET}]{${ROOM_CODE_LENGTH}}$
 const hexColorRegex = /^#[0-9a-fA-F]{6}$/;
 const controlCharsRegex = /[\u0000-\u001f\u007f]/;
 
-/**
- * CrazyGames Moderation-Safe Quick Chat & Emoji Reactions whitelist.
- * Server rejects arbitrary free-text messages so rooms stay 100% safe.
- */
-export const ALLOWED_QUICK_CHAT_MESSAGES: readonly string[] = [
-  // Emoji Reactions
-  '👍',
-  '🔥',
-  '😂',
-  '😮',
-  '👏',
-  '😎',
-  '😭',
-  '🤝',
-  // General Quick Chat
-  'Good luck!',
-  'Nice move!',
-  'Great trade!',
-  "Let's trade!",
-  'Close one!',
-  'Big rent!',
-  'Well played!',
-  'Good game!',
-  'Oops!',
-  'Your turn!',
-  // Team Tactical Quick Chat
-  'Build that set!',
-  'Swap properties?',
-  'Save cash!',
-  'Great teamwork!',
-];
-
-const allowedQuickChatSet = new Set<string>(ALLOWED_QUICK_CHAT_MESSAGES);
-
 export const mapIdSchema = z
   .enum(['classic-metro', 'corporate-empire', 'luxury-empire', 'global-capitals'])
   .transform((val) => normalizeMapId(val));
@@ -123,7 +89,15 @@ export const kickPlayerSchema = authEnvelopeSchema.extend({
   targetPlayerId: z.string().min(3).max(64),
 });
 
-/** Host assigns a player to a team (or clears assignment). */
+export const startKickVoteSchema = authEnvelopeSchema.extend({
+  targetPlayerId: z.string().min(3).max(64),
+});
+
+export const castKickVoteSchema = authEnvelopeSchema.extend({
+  voteId: z.string().min(3).max(64),
+  vote: z.enum(['YES', 'NO']),
+});
+
 export const assignTeamSchema = authEnvelopeSchema.extend({
   targetPlayerId: z.string().min(3).max(64),
   teamId: z.string().min(1).max(24).nullable(),
@@ -209,6 +183,7 @@ export const partialSettingsSchema = z
     gameSpeed: z.enum(['NORMAL', 'FAST']).optional(),
     doubleGoOnExactLand: z.boolean().optional(),
     collectRentInJail: z.boolean().optional(),
+    bankLoansEnabled: z.boolean().optional(),
     gameMode: z.enum(['INDIVIDUAL', 'TEAM']).optional(),
     autoRemoveMissedTurns: z
       .number()
@@ -232,11 +207,8 @@ export const chatSendSchema = authEnvelopeSchema.extend({
     .string()
     .trim()
     .min(1, 'Message cannot be empty.')
-    .max(CHAT_MAX_LENGTH)
-    .refine((v) => !controlCharsRegex.test(v), 'Message contains invalid control characters.')
-    .refine((v) => allowedQuickChatSet.has(v), {
-      message: 'Only Quick Chat phrases and Emoji Reactions are allowed.',
-    }),
+    .max(CHAT_MAX_LENGTH, `Message must be at most ${CHAT_MAX_LENGTH} characters.`)
+    .refine((v) => !controlCharsRegex.test(v), 'Message contains invalid control characters.'),
   channel: z.enum(['ALL', 'TEAM']).optional(),
 });
 
@@ -260,6 +232,20 @@ export const gameActionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('MORTGAGE_PROPERTY'), tileId: tileIdSchema }),
   z.object({ type: z.literal('UNMORTGAGE_PROPERTY'), tileId: tileIdSchema }),
   z.object({ type: z.literal('SELL_PROPERTY'), tileId: tileIdSchema }),
+  z.object({
+    type: z.literal('TAKE_LOAN'),
+    tier: z.enum(['STANDARD', 'EXPRESS']),
+    amount: z.number().int().min(100).max(1000),
+    collateralTileId: tileIdSchema.nullable().optional(),
+  }),
+  z.object({
+    type: z.literal('REPAY_LOAN'),
+    amount: z.number().int().min(10).max(10_000).optional(),
+  }),
+  z.object({
+    type: z.literal('BUYOUT_LOAN'),
+    targetPlayerId: z.string().min(3).max(64),
+  }),
   z.object({ type: z.literal('PAY_JAIL_BAIL') }),
   z.object({ type: z.literal('USE_JAIL_CARD') }),
   z.object({ type: z.literal('CHOOSE_TAX_OPTION'), choice: z.enum(['FLAT', 'PERCENT']) }),
