@@ -3,13 +3,10 @@ import {
   TEAM_COLOR_PRESETS,
   type ClientGameState,
 } from '@capitalloop/shared';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { CrownIcon } from '../assets/icons';
-import {
-  sdkGameplayStop,
-  sdkHappytime,
-  showMidgameAd,
-} from '../services/crazyGamesSdk';
+import { cgRequestAd } from '../services/crazyGamesSdk';
+import { soundService } from '../services/soundService';
 import { ModalShell } from './ModalShell';
 
 interface GameOverModalProps {
@@ -35,35 +32,7 @@ export function GameOverModal({
   onReturnToLobby,
   onLeaveRoom,
 }: GameOverModalProps) {
-  const [pendingAction, setPendingAction] = useState<'lobby' | 'leave' | null>(null);
-
-  // Notify CrazyGames SDK that active gameplay ended & trigger happytime celebration
-  useEffect(() => {
-    sdkGameplayStop();
-    sdkHappytime();
-  }, []);
-
-  const handleReturnToLobby = async () => {
-    if (pendingAction) return;
-    setPendingAction('lobby');
-    try {
-      await showMidgameAd();
-      await onReturnToLobby();
-    } finally {
-      setPendingAction(null);
-    }
-  };
-
-  const handleLeaveRoom = async () => {
-    if (pendingAction) return;
-    setPendingAction('leave');
-    try {
-      await showMidgameAd();
-      await onLeaveRoom();
-    } finally {
-      setPendingAction(null);
-    }
-  };
+  const [transitioning, setTransitioning] = useState<'rematch' | 'leave' | null>(null);
 
   const winner = gameState.winnerId ? gameState.players[gameState.winnerId] : undefined;
   const isTeamVictory =
@@ -76,10 +45,36 @@ export function GameOverModal({
     ? Object.values(gameState.players).filter((p) => p.teamId === gameState.winnerTeamId)
     : [];
 
+  const runWithMidgameAd = async (
+    kind: 'rematch' | 'leave',
+    action: () => Promise<void>,
+  ) => {
+    if (transitioning) return;
+    setTransitioning(kind);
+    try {
+      await cgRequestAd('midgame', {
+        onStart: () => {
+          soundService.setAdMuted(true);
+        },
+        onFinish: () => {
+          soundService.setAdMuted(false);
+        },
+        onError: () => {
+          soundService.setAdMuted(false);
+        },
+      });
+      soundService.setAdMuted(false);
+      await action();
+    } finally {
+      soundService.setAdMuted(false);
+      setTransitioning(null);
+    }
+  };
+
   return (
     <ModalShell
-      title={isTeamVictory ? 'Team Victory!' : 'Game Over'}
-      subtitle={`Completed in ${gameState.turnNumber} turns`}
+      title={isTeamVictory ? 'Team Victory!' : 'Match Complete'}
+      subtitle={`Finished in ${gameState.turnNumber} turns`}
       dismissible={false}
     >
       <div
@@ -88,9 +83,9 @@ export function GameOverModal({
           borderRadius: 14,
           background:
             isTeamVictory && winningTeam
-              ? `linear-gradient(135deg, ${winningTeam.color}28, rgba(16, 185, 129, 0.16))`
-              : 'linear-gradient(135deg, rgba(124, 58, 237, 0.26), rgba(6, 182, 212, 0.18))',
-          border: `1.5px solid ${winningTeam?.color ?? 'var(--border-strong)'}`,
+              ? `linear-gradient(135deg, ${winningTeam.color}30, rgba(16, 185, 129, 0.16))`
+              : 'linear-gradient(135deg, rgba(139, 92, 246, 0.28), rgba(6, 182, 212, 0.18))',
+          border: `1.5px solid ${winningTeam?.color ?? 'rgba(167, 139, 250, 0.45)'}`,
           textAlign: 'center',
           display: 'flex',
           flexDirection: 'column',
@@ -99,18 +94,18 @@ export function GameOverModal({
         }}
       >
         <span className="game-over-winner" style={{ display: 'inline-flex' }}>
-          <CrownIcon size={34} style={{ color: '#facc15' }} />
+          <CrownIcon size={34} style={{ color: '#fbbf24' }} />
         </span>
         <div
           style={{
-            fontSize: '0.8rem',
+            fontSize: '0.78rem',
             color: 'var(--text-secondary)',
             textTransform: 'uppercase',
             letterSpacing: '0.08em',
             fontWeight: 700,
           }}
         >
-          {isTeamVictory ? 'Winning Team' : 'Winner'}
+          {isTeamVictory ? 'Winning Team' : 'Champion'}
         </div>
         <div
           style={{
@@ -213,23 +208,24 @@ export function GameOverModal({
         <button
           type="button"
           className="btn btn-secondary"
-          disabled={pendingAction !== null}
-          onClick={() => void handleLeaveRoom()}
+          disabled={transitioning !== null}
+          onClick={() => void runWithMidgameAd('leave', onLeaveRoom)}
         >
-          {pendingAction === 'leave' ? 'Loading...' : 'Leave Room'}
+          {transitioning === 'leave' ? 'Leaving...' : 'Leave Room'}
         </button>
+
         {isHost ? (
           <button
             type="button"
             className="btn btn-primary"
-            disabled={pendingAction !== null}
-            onClick={() => void handleReturnToLobby()}
+            disabled={transitioning !== null}
+            onClick={() => void runWithMidgameAd('rematch', onReturnToLobby)}
           >
-            {pendingAction === 'lobby' ? 'Loading...' : 'Return to Lobby (Rematch)'}
+            {transitioning === 'rematch' ? 'Loading Lobby...' : 'Play Again (Same Room)'}
           </button>
         ) : (
           <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-            Waiting for host to start a rematch...
+            Waiting for host to start a rematch in this room...
           </span>
         )}
       </div>
