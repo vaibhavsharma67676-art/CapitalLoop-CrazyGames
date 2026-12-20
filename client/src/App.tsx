@@ -3,23 +3,37 @@ import { ConnectionBanner } from './components/ConnectionBanner';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ThemeCustomizer } from './components/ThemeCustomizer';
 import { ToastContainer } from './components/ToastContainer';
-import { useAuth } from './hooks/useAuth';
 import { useGameSession } from './hooks/useGameSession';
 import { useTheme } from './hooks/useTheme';
 import { AboutLegalModal, type InfoModalTab } from './modals/AboutLegalModal';
 import { ModalShell } from './modals/ModalShell';
 import { RoomRouterPage } from './pages/RoomRouterPage';
-import { sdkLoadingStop } from './services/crazyGamesSdk';
+import {
+  cgLoadingStart,
+  cgLoadingStop,
+  initCrazyGamesSdk,
+} from './services/crazyGamesSdk';
 
 export function App() {
   const session = useGameSession();
-  const auth = useAuth();
   const themeState = useTheme();
   const [themeOpen, setThemeOpen] = useState(false);
   const [infoTab, setInfoTab] = useState<InfoModalTab | null>(null);
+  const [sdkReady, setSdkReady] = useState(false);
 
   useEffect(() => {
-    sdkLoadingStop();
+    let active = true;
+    void initCrazyGamesSdk().then(() => {
+      if (!active) return;
+      cgLoadingStart();
+      setSdkReady(true);
+      window.requestAnimationFrame(() => {
+        cgLoadingStop();
+      });
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   return (
@@ -27,7 +41,7 @@ export function App() {
       <ConnectionBanner isConnected={session.isConnected} />
       <RoomRouterPage
         session={session}
-        auth={auth}
+        sdkReady={sdkReady}
         themeMode={themeState.theme.mode}
         onToggleTheme={themeState.toggleMode}
         onOpenTheme={() => setThemeOpen(true)}
@@ -37,7 +51,7 @@ export function App() {
       {themeOpen && (
         <ModalShell
           title="Theme Customization"
-          subtitle="Changes apply immediately across all screens and save automatically"
+          subtitle="Changes apply immediately across the board and save automatically"
           wide
           onClose={() => setThemeOpen(false)}
         >
