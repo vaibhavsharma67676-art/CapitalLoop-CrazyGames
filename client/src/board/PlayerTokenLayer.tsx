@@ -41,6 +41,8 @@ interface ActiveTokenAnimation {
   toTile: number;
   startTime: number;
   duration: number;
+  stepCount: number;
+  isDirectJump: boolean;
   currentX: number;
   currentY: number;
 }
@@ -66,6 +68,11 @@ const MAX_NORMAL_DICE_STEPS = 12;
 
 function easeInOutQuad(t: number): number {
   return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+}
+
+function isLowGraphicsMode(): boolean {
+  if (typeof document === 'undefined') return false;
+  return document.documentElement.getAttribute('data-graphics') === 'low';
 }
 
 function trackCenterPercent(trackIndexZeroBased: number): number {
@@ -128,10 +135,6 @@ function getFormationOffsetPx(
   return [Math.cos(angle) * rx, Math.sin(angle) * ry];
 }
 
-/**
- * Centers tokens cleanly in the dedicated middle token gap between the property name
- * and the outer ownership strip, never overlapping the property name.
- */
 function clampTokenInMiddleGap(
   x: number,
   y: number,
@@ -317,7 +320,6 @@ export const PlayerTokenLayer = memo(function PlayerTokenLayer({
         let anchorX = cx;
         let anchorY = cy;
 
-        // Center right in the middle of the dedicated token gap (between name & outer color bar)
         if (edgeAttr === 'bottom') {
           nameBound = nameRect ? nameRect.bottom - gridRect.top : tileTop + rect.height * 0.34;
           stripInner = stripRect ? stripRect.top - gridRect.top : null;
@@ -457,6 +459,7 @@ export const PlayerTokenLayer = memo(function PlayerTokenLayer({
     const tick = (now: number) => {
       const anims = activeAnimsRef.current;
       const centers = tileCentersRef.current;
+      const use3DHop = !reducedMotionRef.current && !isLowGraphicsMode();
       let hasActive = false;
 
       for (const playerId in anims) {
@@ -495,7 +498,15 @@ export const PlayerTokenLayer = memo(function PlayerTokenLayer({
         lastVisualPosRef.current[playerId] = [x, y];
 
         if (el) {
-          el.style.transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, -50%)`;
+          if (rawT < 1 && use3DHop) {
+            const hops = anim.isDirectJump ? 1 : Math.max(1, anim.stepCount);
+            const hopWave = Math.abs(Math.sin(easedT * hops * Math.PI));
+            const liftPx = (anim.isDirectJump ? 10 : 5.5) * hopWave;
+            const hopScale = 1 + (anim.isDirectJump ? 0.18 : 0.1) * hopWave;
+            el.style.transform = `translate3d(${x}px, ${y - liftPx}px, 0) translate(-50%, -50%) scale(${hopScale.toFixed(3)})`;
+          } else {
+            el.style.transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, -50%)`;
+          }
         }
 
         if (rawT >= 1) {
@@ -504,6 +515,7 @@ export const PlayerTokenLayer = memo(function PlayerTokenLayer({
             el.classList.remove('is-moving');
             el.style.transition = '';
             el.style.zIndex = '';
+            el.style.transform = `translate3d(${endPt[0]}px, ${endPt[1]}px, 0) translate(-50%, -50%)`;
           }
         } else {
           hasActive = true;
@@ -667,8 +679,8 @@ export const PlayerTokenLayer = memo(function PlayerTokenLayer({
       }
 
       const duration = shouldDirectJump
-        ? 190
-        : Math.min(460, Math.max(130, 85 + forwardSteps * 30));
+        ? 230
+        : Math.min(540, Math.max(150, 95 + forwardSteps * 38));
 
       activeAnimsRef.current[player.id] = {
         startX,
@@ -677,6 +689,8 @@ export const PlayerTokenLayer = memo(function PlayerTokenLayer({
         toTile: player.position,
         startTime: now,
         duration,
+        stepCount: shouldDirectJump ? 1 : forwardSteps,
+        isDirectJump: shouldDirectJump,
         currentX: startX,
         currentY: startY,
       };
