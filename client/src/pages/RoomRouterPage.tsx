@@ -122,6 +122,7 @@ export function RoomRouterPage({
         gameState={room.gameState}
         myPlayerId={credentials.playerId}
         isRollingDice={session.isRollingDice}
+        graphics={graphics}
         themeMode={themeMode}
         tradeBanner={session.tradeBanner}
         vacationNotice={session.vacationNotice}
