@@ -1,9 +1,9 @@
-import type { ChatChannel, ChatMessage } from '@capitalloop/shared';
-import { useEffect, useRef, useState } from 'react';
 import {
-  isCrazyGamesChatDisabled,
-  subscribeCrazyGamesChatDisabled,
-} from '../services/crazyGamesSdk';
+  type ChatChannel,
+  type ChatMessage,
+} from '@capitalloop/shared';
+import { useEffect, useRef, useState } from 'react';
+import { cgIsChatDisabled, cgSubscribeSettings } from '../services/crazyGamesSdk';
 
 interface ChatPanelTeamInfo {
   id: string;
@@ -18,29 +18,16 @@ interface ChatPanelProps {
   myTeam?: ChatPanelTeamInfo | null;
 }
 
-const QUICK_EMOJIS: readonly string[] = ['👍', '🔥', '😂', '😮', '👏', '😎', '😭', '🤝'];
-
-const GENERAL_QUICK_PHRASES: readonly string[] = [
-  'Good luck!',
-  'Nice move!',
-  'Great trade!',
-  "Let's trade!",
-  'Close one!',
-  'Big rent!',
-  'Well played!',
-  'Good game!',
-  'Oops!',
-  'Your turn!',
+const QUICK_PHRASES: ReadonlyArray<string> = [
+  'Good luck! 🍀',
+  'Nice roll! 🎲',
+  "Let's trade! 🤝",
+  'Big rent! 💸',
+  'Close call! 😅',
+  'Well played! 🏆',
 ];
 
-const TEAM_QUICK_PHRASES: readonly string[] = [
-  'Build that set!',
-  'Swap properties?',
-  'Save cash!',
-  'Great teamwork!',
-];
-
-const SEND_COOLDOWN_MS = 1200;
+const QUICK_EMOJIS: ReadonlyArray<string> = ['🔥', '😂', '😎', '😱', '👏', '💰'];
 
 export function ChatPanel({
   messages,
@@ -49,11 +36,9 @@ export function ChatPanel({
   myTeam = null,
 }: ChatPanelProps) {
   const [sending, setSending] = useState(false);
-  const [coolingDown, setCoolingDown] = useState(false);
+  const [cooldown, setCooldown] = useState(false);
   const [channel, setChannel] = useState<ChatChannel>('ALL');
-  const [chatDisabledByPlatform, setChatDisabledByPlatform] = useState<boolean>(() =>
-    isCrazyGamesChatDisabled(),
-  );
+  const [platformDisabled, setPlatformDisabled] = useState<boolean>(() => cgIsChatDisabled());
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const cooldownTimerRef = useRef<number | null>(null);
 
@@ -61,7 +46,12 @@ export function ChatPanel({
   const activeChannel: ChatChannel = canUseTeamChat ? channel : 'ALL';
 
   useEffect(() => {
-    return subscribeCrazyGamesChatDisabled(setChatDisabledByPlatform);
+    setPlatformDisabled(cgIsChatDisabled());
+    return cgSubscribeSettings((settings) => {
+      if (typeof settings.disableChat === 'boolean') {
+        setPlatformDisabled(settings.disableChat);
+      }
+    });
   }, []);
 
   useEffect(() => {
@@ -82,54 +72,29 @@ export function ChatPanel({
     };
   }, []);
 
+  if (platformDisabled) {
+    return null;
+  }
+
   const handleQuickSend = async (phrase: string) => {
-    if (chatDisabledByPlatform || sending || coolingDown) return;
+    if (sending || cooldown) return;
     setSending(true);
     try {
       const ok = await onSend(phrase, activeChannel);
       if (ok) {
-        setCoolingDown(true);
+        setCooldown(true);
+        if (cooldownTimerRef.current !== null) {
+          window.clearTimeout(cooldownTimerRef.current);
+        }
         cooldownTimerRef.current = window.setTimeout(() => {
-          setCoolingDown(false);
+          setCooldown(false);
           cooldownTimerRef.current = null;
-        }, SEND_COOLDOWN_MS);
+        }, 1200);
       }
     } finally {
       setSending(false);
     }
   };
-
-  if (chatDisabledByPlatform) {
-    return (
-      <div className="panel-card chat-panel">
-        <div className="section-heading">
-          <span>Quick Chat</span>
-          <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Disabled</span>
-        </div>
-        <div
-          style={{
-            flex: 1,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            textAlign: 'center',
-            padding: '18px 12px',
-            fontSize: '0.78rem',
-            color: 'var(--text-muted)',
-          }}
-        >
-          Chat is disabled by platform settings.
-        </div>
-      </div>
-    );
-  }
-
-  const phrasesToShow =
-    activeChannel === 'TEAM'
-      ? [...TEAM_QUICK_PHRASES, ...GENERAL_QUICK_PHRASES]
-      : GENERAL_QUICK_PHRASES;
-
-  const isDisabled = sending || coolingDown;
 
   return (
     <div className="panel-card chat-panel">
@@ -184,19 +149,19 @@ export function ChatPanel({
             </button>
           </div>
         ) : (
-          <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Safe Mode</span>
+          <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Safe Presets</span>
         )}
       </div>
 
       <div className="chat-messages">
         {messages.length === 0 ? (
-          <div style={{ color: 'var(--text-muted)', fontSize: '0.78rem', textAlign: 'center', marginTop: 12 }}>
-            Tap a reaction or quick phrase below
+          <div style={{ color: 'var(--text-muted)', fontSize: '0.76rem', textAlign: 'center', marginTop: 10 }}>
+            Tap a quick reaction below
           </div>
         ) : (
           messages.map((msg) => {
             const isTeamMsg = msg.channel === 'TEAM';
-            const teamAccent = myTeam?.color ?? '#7c3aed';
+            const teamAccent = myTeam?.color ?? '#8b5cf6';
             return (
               <div
                 key={msg.id}
@@ -205,7 +170,7 @@ export function ChatPanel({
                   isTeamMsg
                     ? {
                         borderLeft: `3px solid ${teamAccent}`,
-                        background: 'rgba(124, 58, 237, 0.12)',
+                        background: 'rgba(139, 92, 246, 0.1)',
                       }
                     : undefined
                 }
@@ -214,7 +179,7 @@ export function ChatPanel({
                   <span
                     style={{
                       display: 'inline-block',
-                      fontSize: '0.62rem',
+                      fontSize: '0.6rem',
                       fontWeight: 800,
                       letterSpacing: '0.04em',
                       textTransform: 'uppercase',
@@ -242,97 +207,39 @@ export function ChatPanel({
         <div ref={bottomRef} />
       </div>
 
-      {/* QUICK EMOJI REACTIONS + PRESET PHRASES (NO FREE-TEXT INPUT) */}
-      <div
-        style={{
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 6,
-          paddingTop: 6,
-          borderTop: '1px solid var(--border-subtle)',
-        }}
-      >
-        <div
-          role="group"
-          aria-label="Emoji reactions"
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(8, minmax(0, 1fr))',
-            gap: 4,
-          }}
-        >
+      <div className="cg-quick-chat-dock" aria-label="Quick chat reactions">
+        <div className="cg-quick-emoji-row">
           {QUICK_EMOJIS.map((emoji) => (
             <button
               key={emoji}
               type="button"
-              disabled={isDisabled}
+              className="cg-quick-emoji-btn"
+              disabled={sending || cooldown}
               onClick={() => void handleQuickSend(emoji)}
-              aria-label={`Send reaction ${emoji}`}
-              style={{
-                border: '1px solid rgba(167, 139, 250, 0.28)',
-                borderRadius: 8,
-                background: 'rgba(124, 58, 237, 0.14)',
-                padding: '5px 0',
-                fontSize: '0.95rem',
-                lineHeight: 1,
-                cursor: isDisabled ? 'not-allowed' : 'pointer',
-                opacity: isDisabled ? 0.5 : 1,
-                transition: 'transform 120ms ease, background 120ms ease',
-              }}
+              aria-label={`Send ${emoji}`}
             >
               {emoji}
             </button>
           ))}
         </div>
 
-        <div
-          role="group"
-          aria-label="Quick chat phrases"
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-            gap: 4,
-            maxHeight: 112,
-            overflowY: 'auto',
-            paddingRight: 2,
-          }}
-        >
-          {phrasesToShow.map((phrase) => {
-            const isTeamPhrase = TEAM_QUICK_PHRASES.includes(phrase);
-            const borderColor =
-              activeChannel === 'TEAM' && myTeam && isTeamPhrase
-                ? myTeam.color
-                : 'rgba(34, 211, 238, 0.25)';
-
-            return (
-              <button
-                key={phrase}
-                type="button"
-                disabled={isDisabled}
-                onClick={() => void handleQuickSend(phrase)}
-                style={{
-                  border: `1px solid ${borderColor}`,
-                  borderRadius: 8,
-                  background:
-                    activeChannel === 'TEAM' && isTeamPhrase
-                      ? 'rgba(124, 58, 237, 0.2)'
-                      : 'rgba(15, 23, 42, 0.42)',
-                  color: 'var(--text-primary)',
-                  padding: '6px 7px',
-                  fontSize: '0.72rem',
-                  fontWeight: 600,
-                  textAlign: 'center',
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  cursor: isDisabled ? 'not-allowed' : 'pointer',
-                  opacity: isDisabled ? 0.5 : 1,
-                }}
-              >
-                {phrase}
-              </button>
-            );
-          })}
+        <div className="cg-quick-phrase-grid">
+          {QUICK_PHRASES.map((phrase) => (
+            <button
+              key={phrase}
+              type="button"
+              className="cg-quick-phrase-btn"
+              disabled={sending || cooldown}
+              onClick={() => void handleQuickSend(phrase)}
+              style={
+                activeChannel === 'TEAM' && myTeam
+                  ? { borderColor: myTeam.color }
+                  : undefined
+              }
+            >
+              {phrase}
+            </button>
+          ))}
         </div>
       </div>
     </div>
