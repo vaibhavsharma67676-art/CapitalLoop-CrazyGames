@@ -4,6 +4,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { ThemeCustomizer } from './components/ThemeCustomizer';
 import { ToastContainer } from './components/ToastContainer';
 import { useGameSession } from './hooks/useGameSession';
+import { useGraphicsQuality } from './hooks/useGraphicsQuality';
 import { useTheme } from './hooks/useTheme';
 import { AboutLegalModal, type InfoModalTab } from './modals/AboutLegalModal';
 import { ModalShell } from './modals/ModalShell';
@@ -17,6 +18,7 @@ import {
 export function App() {
   const session = useGameSession();
   const themeState = useTheme();
+  const graphics = useGraphicsQuality();
   const [themeOpen, setThemeOpen] = useState(false);
   const [infoTab, setInfoTab] = useState<InfoModalTab | null>(null);
   const [sdkReady, setSdkReady] = useState(false);
@@ -42,6 +44,7 @@ export function App() {
       <RoomRouterPage
         session={session}
         sdkReady={sdkReady}
+        graphics={graphics}
         themeMode={themeState.theme.mode}
         onToggleTheme={themeState.toggleMode}
         onOpenTheme={() => setThemeOpen(true)}
