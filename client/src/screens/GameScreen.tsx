@@ -45,13 +45,13 @@ import { ChatPanel } from '../components/ChatPanel';
 import { GrantExtraTimeButton } from '../components/GrantExtraTimeButton';
 import { PlayerListPanel } from '../components/PlayerListPanel';
 import { PlayerReactionBubble } from '../components/ReactionWidgets';
-import { SettingsPanel } from '../components/SettingsPanel';
 import { TradeNotificationBanner } from '../components/TradeNotificationBanner';
 import { TurnTimerPill } from '../components/TurnTimerPill';
+import type { GraphicsQualityController } from '../hooks/useGraphicsQuality';
 import type { InfoModalTab } from '../modals/AboutLegalModal';
 import { CardDrawModal } from '../modals/CardDrawModal';
 import { JailModal } from '../modals/JailModal';
-import { ModalShell } from '../modals/ModalShell';
+import { PauseMenuModal } from '../modals/PauseMenuModal';
 import { TaxModal } from '../modals/TaxModal';
 import {
   cgGetInviteLink,
@@ -100,6 +100,7 @@ interface GameScreenProps {
   gameState: ClientGameState;
   myPlayerId: string;
   isRollingDice: boolean;
+  graphics: GraphicsQualityController;
   themeMode: ThemeMode;
   tradeBanner: TradeAlertBannerState | null;
   vacationNotice: VacationRewardNotice | null;
@@ -370,6 +371,7 @@ export function GameScreen({
   gameState,
   myPlayerId,
   isRollingDice,
+  graphics,
   themeMode,
   tradeBanner,
   vacationNotice,
@@ -669,7 +671,11 @@ export function GameScreen({
     try {
       await navigator.clipboard.writeText(inviteUrl);
       setCopied(true);
-      onCopied(inviteUrl === room.roomCode ? `Room code ${room.roomCode} copied!` : 'CrazyGames invite link copied!');
+      onCopied(
+        inviteUrl === room.roomCode
+          ? `Room code ${room.roomCode} copied!`
+          : 'CrazyGames invite link copied!',
+      );
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
       onCopied(`Room code: ${room.roomCode}`);
@@ -815,6 +821,9 @@ export function GameScreen({
     ? ['board', 'players', 'log']
     : ['board', 'players', 'chat', 'log'];
 
+  const qualityBadge =
+    graphics.quality === 'high' ? '3D High' : graphics.quality === 'medium' ? '3D Med' : '3D Low';
+
   return (
     <div className="game-shell">
       {/* MOBILE TOP COMPACT HUD */}
@@ -856,7 +865,8 @@ export function GameScreen({
             type="button"
             className="icon-btn mobile-hud-icon-btn"
             onClick={() => setModal({ kind: 'SETTINGS_VIEW' })}
-            aria-label="View room settings"
+            aria-label="Open Game Menu and Options"
+            title="Game Menu & Options"
           >
             <SettingsIcon size={13} />
           </button>
@@ -934,16 +944,10 @@ export function GameScreen({
               className="btn btn-secondary btn-xs"
               style={{ flex: 1 }}
               onClick={() => setModal({ kind: 'SETTINGS_VIEW' })}
+              title="Open Game Menu, Graphics & Room Rules"
             >
               <SettingsIcon size={13} />
-              Settings
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost btn-xs"
-              onClick={() => void onLeaveRoom()}
-            >
-              Leave
+              Menu ({qualityBadge})
             </button>
           </div>
         </div>
@@ -1008,7 +1012,7 @@ export function GameScreen({
       <aside
         className={`game-rail rail-right ${mobileTab === 'players' ? 'mobile-active' : 'mobile-hidden'}`}
       >
-        {/* Compact Landscape Toolbar (Only visible on <= 880px landscape like 821x462 where left rail hides) */}
+        {/* Compact Landscape Toolbar (Only visible on <= 880px landscape like 821x462) */}
         <div className="panel-card compact-landscape-toolbar">
           <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
             <AudioControlPopover compact />
@@ -1024,7 +1028,8 @@ export function GameScreen({
               type="button"
               className="icon-btn"
               onClick={() => setModal({ kind: 'SETTINGS_VIEW' })}
-              aria-label="Room settings"
+              aria-label="Game Menu and Options"
+              title="Game Menu & Options"
             >
               <SettingsIcon size={13} />
             </button>
@@ -1041,10 +1046,10 @@ export function GameScreen({
             )}
             <button
               type="button"
-              className="btn btn-ghost btn-xs"
-              onClick={() => void onLeaveRoom()}
+              className="btn btn-secondary btn-xs"
+              onClick={() => setModal({ kind: 'SETTINGS_VIEW' })}
             >
-              Leave
+              Menu
             </button>
           </div>
         </div>
@@ -1203,7 +1208,19 @@ export function GameScreen({
         })}
       </nav>
 
-      {/* MODALS */}
+      {/* INSTANT STUDIO PAUSE / OPTIONS MENU */}
+      {modal.kind === 'SETTINGS_VIEW' && (
+        <PauseMenuModal
+          room={room}
+          graphics={graphics}
+          onClose={() => setModal({ kind: 'NONE' })}
+          onOpenTheme={onOpenTheme}
+          onOpenInfo={onOpenInfo}
+          onLeaveRoom={onLeaveRoom}
+        />
+      )}
+
+      {/* GAMEPLAY MODALS */}
       <Suspense fallback={<div className="modal-lazy-fallback" />}>
         {gameState.phase === 'AUCTION_ACTIVE' && gameState.activeAuction && (
           <AuctionModal
@@ -1303,27 +1320,6 @@ export function GameScreen({
             onOpenLiquidation={() => setModal({ kind: 'MORTGAGE' })}
             onClose={() => setModal({ kind: 'NONE' })}
           />
-        )}
-
-        {modal.kind === 'SETTINGS_VIEW' && (
-          <ModalShell
-            title="Active Room Settings"
-            subtitle={`Room ${room.roomCode}`}
-            wide
-            onClose={() => setModal({ kind: 'NONE' })}
-          >
-            <SettingsPanel
-              settings={room.settings}
-              editable={false}
-              currentPlayerCount={room.players.length}
-              compactBoards
-            />
-            <div className="modal-actions">
-              <button type="button" className="btn btn-primary btn-sm" onClick={() => setModal({ kind: 'NONE' })}>
-                Close
-              </button>
-            </div>
-          </ModalShell>
         )}
       </Suspense>
     </div>
