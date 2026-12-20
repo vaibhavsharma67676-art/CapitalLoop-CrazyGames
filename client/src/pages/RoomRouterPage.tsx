@@ -1,6 +1,5 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { ConnectionBanner } from '../components/ConnectionBanner';
-import type { AuthController } from '../hooks/useAuth';
 import type { GameSessionController } from '../hooks/useGameSession';
 import type { InfoModalTab } from '../modals/AboutLegalModal';
 import { QuickMatchSetupModal } from '../modals/QuickMatchSetupModal';
@@ -8,91 +7,72 @@ import { GameScreen } from '../screens/GameScreen';
 import { HomeScreen } from '../screens/HomeScreen';
 import { LobbyScreen } from '../screens/LobbyScreen';
 import {
-  getCrazyGamesInviteRoomCode,
-  hideCrazyGamesInviteButton,
-  sdkGameplayStop,
+  cgGameplayStart,
+  cgGameplayStop,
+  cgGetInviteRoomId,
+  cgIsInstantMultiplayer,
 } from '../services/crazyGamesSdk';
-import { resetSeoMetaToHome } from '../services/seo';
 import type { ThemeMode } from '../types/theme';
 
 interface RoomRouterPageProps {
   session: GameSessionController;
-  auth: AuthController;
+  sdkReady: boolean;
   themeMode: ThemeMode;
   onToggleTheme: () => void;
   onOpenTheme: () => void;
   onOpenInfo: (tab?: InfoModalTab) => void;
 }
 
-function noop(): void {
-  // Disabled on CrazyGames build (direct guest play only).
-}
-
-function detectInitialJoinCode(): string {
-  const fromSdkOrQuery = getCrazyGamesInviteRoomCode();
-  if (fromSdkOrQuery) {
-    return fromSdkOrQuery;
-  }
-
-  if (typeof window !== 'undefined') {
-    const pathMatch = window.location.pathname.match(/\/(?:join|room)\/([A-Za-z0-9]{5})$/i);
-    if (pathMatch && pathMatch[1]) {
-      return pathMatch[1].toUpperCase();
-    }
-  }
-
-  return '';
-}
-
-/**
- * CrazyGames top-level game router.
- * Always enters directly into the game menu or active room without website sub-pages or login walls.
- */
 export function RoomRouterPage({
   session,
-  auth: _auth,
+  sdkReady,
   themeMode,
   onToggleTheme,
   onOpenTheme,
   onOpenInfo,
 }: RoomRouterPageProps) {
   const { room, credentials } = session;
-  const inRoom = Boolean(room && credentials);
-  const inLobby = Boolean(
-    room && credentials && (room.status === 'LOBBY' || !room.gameState) && room.status !== 'MATCH_SETUP',
-  );
-  const inActiveGame = Boolean(
-    room && credentials && room.status !== 'MATCH_SETUP' && room.status !== 'LOBBY' && room.gameState,
-  );
 
+  const initialJoinCode = useMemo(() => cgGetInviteRoomId(), [sdkReady]);
+  const isInstantMultiplayer = useMemo(() => cgIsInstantMultiplayer(), [sdkReady]);
+
+  // Reset scroll to top cleanly when entering an active room
   const wasInRoomRef = useRef(false);
-
   useEffect(() => {
-    resetSeoMetaToHome();
-  }, []);
-
-  useEffect(() => {
+    const inRoom = Boolean(room && credentials);
     if (inRoom && !wasInRoomRef.current) {
       window.scrollTo({ top: 0, behavior: 'auto' });
     }
     wasInRoomRef.current = inRoom;
-  }, [inRoom]);
+  }, [room, credentials]);
 
-  // Safety sync: never leave CrazyGames gameplay active outside live matches
+  // Official CrazyGames SDK gameplay lifecycle:
+  // gameplayStart() ONLY during live match, gameplayStop() on lobby/menu/game-over
+  const isLiveGameplay = Boolean(
+    room &&
+      credentials &&
+      room.status !== 'LOBBY' &&
+      room.status !== 'MATCH_SETUP' &&
+      room.gameState &&
+      room.gameState.phase !== 'GAME_OVER',
+  );
+
   useEffect(() => {
-    if (!inActiveGame) {
-      sdkGameplayStop();
+    if (!sdkReady) return;
+    if (isLiveGameplay) {
+      cgGameplayStart();
+    } else {
+      cgGameplayStop();
     }
-  }, [inActiveGame]);
+  }, [isLiveGameplay, sdkReady]);
 
-  // Safety sync: hide floating CrazyGames invite button outside lobby
   useEffect(() => {
-    if (!inLobby) {
-      hideCrazyGamesInviteButton();
-    }
-  }, [inLobby]);
+    return () => {
+      cgGameplayStop();
+    };
+  }, []);
 
-  // --- 1. Active room flow ---------------------------------------------------
+  // --- 1. Active Room Flow ---
   if (room && credentials) {
     if (room.status === 'MATCH_SETUP') {
       return (
@@ -157,10 +137,11 @@ export function RoomRouterPage({
     );
   }
 
-  // --- 2. Direct Game Main Menu (Guest Play + Play vs Bots + Online + Friends)
+  // --- 2. Direct Game Lobby (Zero Website Landing Page) ---
   return (
     <HomeScreen
-      initialJoinCode={detectInitialJoinCode()}
+      initialJoinCode={initialJoinCode}
+      isInstantMultiplayer={isInstantMultiplayer}
       isConnected={session.isConnected}
       isBusy={session.isBusy}
       savedReconnectCreds={session.savedReconnectCreds}
@@ -168,13 +149,6 @@ export function RoomRouterPage({
       publicConfig={session.publicConfig}
       themeMode={themeMode}
       onToggleTheme={onToggleTheme}
-      authUser={null}
-      onOpenLogin={noop}
-      onOpenProfile={noop}
-      onOpenLeaderboard={noop}
-      onOpenHowToPlay={() => onOpenInfo('guide')}
-      onOpenRulesPage={() => onOpenInfo('rules')}
-      onLogout={noop}
       onCreateRoom={session.createPrivateRoom}
       onJoinRoom={session.joinPrivateRoom}
       onStartQuickMatch={session.startQuickMatch}
