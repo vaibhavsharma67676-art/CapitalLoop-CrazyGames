@@ -3,17 +3,24 @@ import {
   TEAM_COLOR_PRESETS,
   type ClientGameState,
 } from '@capitalloop/shared';
-import { memo, useMemo, useRef, type CSSProperties } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { CrownIcon, RobotIcon, TradeArrowsIcon } from '../assets/icons';
 import { TokenEmojiGlyph } from '../assets/tokenShapes';
+import { PlayerReactionBubble } from './ReactionWidgets';
 
 interface PlayerListPanelProps {
   gameState: ClientGameState;
   hostId: string;
   myPlayerId: string;
+  hasActiveKickVote?: boolean;
   onQuickTrade: (targetPlayerId: string) => void;
-  /** Section 14 — host-only kick (works for offline players in-game). */
-  onKickPlayer?: (targetPlayerId: string) => void;
+  onVoteKickPlayer?: (targetPlayerId: string) => void;
+  onOpenBankLoan?: () => void;
+}
+
+interface CashPopupItem {
+  id: number;
+  delta: number;
 }
 
 function resolveTeamInfo(gameState: ClientGameState, teamId: string | null | undefined) {
@@ -30,32 +37,113 @@ export const PlayerListPanel = memo(function PlayerListPanel({
   gameState,
   hostId,
   myPlayerId,
+  hasActiveKickVote = false,
   onQuickTrade,
-  onKickPlayer,
+  onVoteKickPlayer,
+  onOpenBankLoan,
 }: PlayerListPanelProps) {
   const prevCashRef = useRef<Record<string, number>>({});
-  const cashDelta = useMemo(() => {
-    const deltas: Record<string, 'up' | 'down'> = {};
-    for (const playerId of gameState.turnOrder) {
-      const player = gameState.players[playerId];
-      if (!player) continue;
-      const prev = prevCashRef.current[playerId];
-      if (prev !== undefined && prev !== player.cash) {
-        deltas[playerId] = player.cash > prev ? 'up' : 'down';
-      }
-      prevCashRef.current[playerId] = player.cash;
+  const prevRoomRef = useRef<string>(gameState.roomCode);
+  const initializedRef = useRef<boolean>(false);
+  const nextPopupIdRef = useRef<number>(1);
+  const cleanupTimersRef = useRef<Set<number>>(new Set());
+
+  const [cashDelta, setCashDelta] = useState<Record<string, 'up' | 'down'>>({});
+  const [cashPopups, setCashPopups] = useState<Record<string, CashPopupItem[]>>({});
+
+  const cashSig = gameState.turnOrder
+    .map((id) => `${id}:${gameState.players[id]?.cash ?? -1}`)
+    .join('|');
+
+  useEffect(() => {
+    if (prevRoomRef.current !== gameState.roomCode) {
+      prevRoomRef.current = gameState.roomCode;
+      initializedRef.current = false;
+      prevCashRef.current = {};
+      setCashDelta({});
+      setCashPopups({});
     }
-    return deltas;
+
+    if (!initializedRef.current) {
+      const initial: Record<string, number> = {};
+      for (const id of gameState.turnOrder) {
+        const p = gameState.players[id];
+        if (p) initial[id] = p.cash;
+      }
+      prevCashRef.current = initial;
+      initializedRef.current = true;
+      return;
+    }
+
+    const nextDeltas: Record<string, 'up' | 'down'> = {};
+    const spawned: Array<{ playerId: string; item: CashPopupItem }> = [];
+
+    for (const id of gameState.turnOrder) {
+      const p = gameState.players[id];
+      if (!p) continue;
+      const prev = prevCashRef.current[id];
+      if (prev !== undefined && prev !== p.cash) {
+        const diff = p.cash - prev;
+        nextDeltas[id] = diff > 0 ? 'up' : 'down';
+        spawned.push({
+          playerId: id,
+          item: { id: nextPopupIdRef.current++, delta: diff },
+        });
+      }
+      prevCashRef.current[id] = p.cash;
+    }
+
+    if (spawned.length > 0) {
+      setCashDelta(nextDeltas);
+      setCashPopups((prev) => {
+        const updated = { ...prev };
+        for (const { playerId, item } of spawned) {
+          const list = updated[playerId] ?? [];
+          updated[playerId] = [...list.slice(-1), item];
+        }
+        return updated;
+      });
+
+      const timerId = window.setTimeout(() => {
+        cleanupTimersRef.current.delete(timerId);
+        const removeIds = new Set(spawned.map((s) => s.item.id));
+        setCashPopups((prev) => {
+          const updated: Record<string, CashPopupItem[]> = {};
+          for (const [pid, list] of Object.entries(prev)) {
+            const kept = list.filter((it) => !removeIds.has(it.id));
+            if (kept.length > 0) updated[pid] = kept;
+          }
+          return updated;
+        });
+      }, 1200);
+      cleanupTimersRef.current.add(timerId);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    gameState.turnOrder
-      .map((id) => `${id}:${gameState.players[id]?.cash ?? -1}`)
-      .join('|'),
-  ]);
+  }, [cashSig, gameState.roomCode]);
+
+  useEffect(() => {
+    return () => {
+      for (const id of cleanupTimersRef.current) {
+        window.clearTimeout(id);
+      }
+      cleanupTimersRef.current.clear();
+    };
+  }, []);
 
   const currentPlayerId = gameState.turnOrder[gameState.currentPlayerIndex];
   const isTeamMode = gameState.settings.gameMode === 'TEAM';
+  const loansEnabled = Boolean(gameState.settings.bankLoansEnabled);
   const myTeamId = gameState.players[myPlayerId]?.teamId ?? null;
+  const amAlive = Boolean(gameState.players[myPlayerId] && !gameState.players[myPlayerId]?.isBankrupt);
+
+  const activePlayerCount = useMemo(
+    () =>
+      gameState.turnOrder.filter((id) => {
+        const p = gameState.players[id];
+        return Boolean(p && !p.isBankrupt);
+      }).length,
+    [gameState.players, gameState.turnOrder],
+  );
 
   const { tradeInitiators, tradeRecipients } = useMemo(() => {
     const initiators = new Set<string>();
@@ -96,15 +184,24 @@ export const PlayerListPanel = memo(function PlayerListPanel({
           !isMe &&
           !player.isBankrupt &&
           gameState.settings.tradingEnabled &&
-          !gameState.players[myPlayerId]?.isBankrupt &&
+          amAlive &&
           gameState.phase !== 'GAME_OVER';
-        const amHost = myPlayerId === hostId;
-        const canKick =
-          amHost &&
-          Boolean(onKickPlayer) &&
+
+        const canVoteKick =
+          Boolean(onVoteKickPlayer) &&
+          amAlive &&
           !isMe &&
-          !player.isBot &&
-          playerId !== hostId &&
+          !player.isBankrupt &&
+          activePlayerCount >= 3 &&
+          gameState.phase !== 'GAME_OVER';
+
+        const loan = loansEnabled ? (player.activeLoan ?? null) : null;
+        const canBuyoutThisLoan =
+          Boolean(onOpenBankLoan) &&
+          loansEnabled &&
+          amAlive &&
+          !isMe &&
+          Boolean(loan?.isDefaulted && loan.collateralTileId !== null) &&
           gameState.phase !== 'GAME_OVER';
 
         const tradeHighlightClass = isReceivingTrade
@@ -113,22 +210,26 @@ export const PlayerListPanel = memo(function PlayerListPanel({
             ? 'trade-highlight-proposer'
             : '';
 
+        const popups = cashPopups[player.id] ?? [];
+
         return (
           <div
             key={player.id}
             className={`player-card-row ${isCurrent ? 'active-turn' : ''} ${tradeHighlightClass} ${player.isBankrupt ? 'bankrupt' : ''}`}
-            style={
-              teamInfo
-                ? { borderLeft: `3px solid ${teamInfo.color}` }
-                : undefined
-            }
+            style={{
+              ...(teamInfo ? { borderLeft: `3px solid ${teamInfo.color}` } : {}),
+              position: 'relative',
+              overflow: 'visible',
+              flexWrap: 'wrap',
+              rowGap: 6,
+            }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: '1 1 115px' }}>
               <span
                 className="player-avatar-dot player-avatar-emoji"
                 style={{ '--token-color': player.color } as CSSProperties}
               >
-                <TokenEmojiGlyph emoji={player.tokenEmoji} size={18} />
+                <TokenEmojiGlyph emoji={player.tokenEmoji} color={player.color} size={18} />
               </span>
               <div style={{ minWidth: 0 }}>
                 <div
@@ -167,10 +268,7 @@ export const PlayerListPanel = memo(function PlayerListPanel({
                 >
                   {teamInfo && (
                     <span
-                      style={{
-                        color: teamInfo.color,
-                        fontWeight: 800,
-                      }}
+                      style={{ color: teamInfo.color, fontWeight: 800 }}
                       title={isTeammate ? 'Teammate — $0 rent & shared color sets' : teamInfo.name}
                     >
                       ● {teamInfo.name}
@@ -181,6 +279,22 @@ export const PlayerListPanel = memo(function PlayerListPanel({
                     <span style={{ color: '#fb7185' }}>Bankrupt</span>
                   ) : (
                     <>
+                      {loansEnabled && player.creditRating === 'VIP' && (
+                        <span style={{ color: '#10b981', fontWeight: 800 }}>VIP</span>
+                      )}
+                      {loansEnabled && player.creditRating === 'RISKY' && (
+                        <span style={{ color: '#f87171', fontWeight: 800 }}>Risky</span>
+                      )}
+                      {loan && (
+                        <span
+                          style={{
+                            color: loan.isDefaulted ? '#ef4444' : '#fbbf24',
+                            fontWeight: 800,
+                          }}
+                        >
+                          {loan.isDefaulted ? `DEFAULT $${loan.remainingBalance}` : `Loan $${loan.remainingBalance}`}
+                        </span>
+                      )}
                       {isOfferingTrade && (
                         <span className="trade-role-tag trade-role-offering">
                           <TradeArrowsIcon size={9} /> Offering Trade
@@ -202,13 +316,32 @@ export const PlayerListPanel = memo(function PlayerListPanel({
               </div>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'flex-end',
+                flexWrap: 'wrap',
+                gap: 5,
+                marginLeft: 'auto',
+              }}
+            >
               <span
                 key={`${player.id}:${player.cash}`}
                 className={`player-cash-badge ${cashDelta[player.id] ? `cash-flash-${cashDelta[player.id]}` : ''}`}
               >
                 ${player.cash.toLocaleString()}
               </span>
+              {canBuyoutThisLoan && (
+                <button
+                  type="button"
+                  className="btn btn-warning btn-xs"
+                  onClick={onOpenBankLoan}
+                  title={`Buy out ${player.nickname}'s defaulted loan`}
+                >
+                  Buyout
+                </button>
+              )}
               {canTradeWith && (
                 <button
                   type="button"
@@ -219,21 +352,39 @@ export const PlayerListPanel = memo(function PlayerListPanel({
                   Trade
                 </button>
               )}
-              {canKick && (
+              {canVoteKick && (
                 <button
                   type="button"
                   className="btn btn-danger btn-xs"
-                  onClick={() => onKickPlayer?.(player.id)}
+                  disabled={hasActiveKickVote}
+                  onClick={() => onVoteKickPlayer?.(player.id)}
                   title={
-                    player.isConnected
-                      ? `Remove ${player.nickname} from the match`
-                      : `${player.nickname} is offline — kick to free their seat`
+                    hasActiveKickVote
+                      ? 'A vote to kick is already in progress'
+                      : `Start a vote to kick ${player.nickname}`
                   }
                 >
-                  {player.isConnected ? 'Kick' : 'Kick (Offline)'}
+                  {hasActiveKickVote ? 'Voting' : 'Vote Kick'}
                 </button>
               )}
             </div>
+
+            {popups.length > 0 && (
+              <div className="cash-delta-anchor" aria-hidden="true">
+                {popups.map((popup) => (
+                  <span
+                    key={popup.id}
+                    className={`cash-delta-pill ${popup.delta > 0 ? 'is-gain' : 'is-loss'}`}
+                  >
+                    {popup.delta > 0
+                      ? `+$${popup.delta.toLocaleString()}`
+                      : `-$${Math.abs(popup.delta).toLocaleString()}`}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <PlayerReactionBubble playerId={player.id} variant="desktop" />
           </div>
         );
       })}
