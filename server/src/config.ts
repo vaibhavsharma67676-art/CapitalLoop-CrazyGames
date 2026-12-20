@@ -12,6 +12,7 @@ export interface ServerConfig {
   host: string;
   port: number;
   clientOrigin: string;
+  allowedOrigins: string[];
   trustProxy: number;
   dataDir: string;
   enablePersistence: boolean;
@@ -25,8 +26,6 @@ export interface ServerConfig {
   idleGameTtlMs: number;
   finishedRoomTtlMs: number;
   matchmakingEnabled: boolean;
-  /** Delay before online matchmaking auto-fills remaining seats with smart AI bots (ms). */
-  matchmakingBotFillDelayMs: number;
   logLevel: LogLevel;
   clientDistPath: string;
   /** Optional PostgreSQL URL (Railway). Falls back to built-in SQLite when unset. */
@@ -36,6 +35,9 @@ export interface ServerConfig {
   /** SQLite database file path (used when DATABASE_URL is not a Postgres URL). */
   sqliteDbFile: string;
 }
+
+const CRAZYGAMES_HOST_PATTERN =
+  /(^|\.)(crazygames\.(com|eu|io|nl|fr|de|it|es|pt|pl|id|ru|tr|vn|za|kr|games|com\.br|co\.jp)|1001juegos\.com|crazygames-gameframe\.com)$/i;
 
 function parseIntEnv(key: string, fallback: number): number {
   const raw = process.env[key];
@@ -59,8 +61,42 @@ function parseLogLevel(raw: string | undefined): LogLevel {
   return 'info';
 }
 
+function parseAllowedOrigins(raw: string): string[] {
+  return raw
+    .split(',')
+    .map((entry) => entry.trim().replace(/\/+$/, ''))
+    .filter((entry) => entry.length > 0);
+}
+
 function generateEphemeralSecret(): string {
   return randomBytes(48).toString('hex');
+}
+
+export function isAllowedOrigin(origin: string | undefined, config: ServerConfig): boolean {
+  // Allow non-browser health checks & same-origin requests with no Origin header
+  if (!origin) return true;
+
+  const normalized = origin.trim().replace(/\/+$/, '');
+  if (config.allowedOrigins.includes('*') || config.allowedOrigins.includes(normalized)) {
+    return true;
+  }
+
+  try {
+    const parsed = new URL(normalized);
+    if (CRAZYGAMES_HOST_PATTERN.test(parsed.hostname)) {
+      return true;
+    }
+    if (
+      config.nodeEnv !== 'production' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    ) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+
+  return false;
 }
 
 export function loadServerConfig(overrides: Partial<ServerConfig> = {}): ServerConfig {
@@ -68,11 +104,15 @@ export function loadServerConfig(overrides: Partial<ServerConfig> = {}): ServerC
   const nodeEnv: ServerConfig['nodeEnv'] =
     envRaw === 'production' || envRaw === 'test' ? envRaw : 'development';
 
+  const clientOrigin = process.env.CLIENT_ORIGIN ?? 'http://localhost:5173';
+  const allowedOrigins = parseAllowedOrigins(clientOrigin);
+
   const base: ServerConfig = {
     nodeEnv,
     host: process.env.HOST ?? '0.0.0.0',
     port: parseIntEnv('PORT', 4000),
-    clientOrigin: process.env.CLIENT_ORIGIN ?? 'http://localhost:5173',
+    clientOrigin,
+    allowedOrigins,
     trustProxy: parseIntEnv('TRUST_PROXY', 0),
     dataDir: path.resolve(process.cwd(), process.env.DATA_DIR ?? './data'),
     enablePersistence: nodeEnv !== 'test',
@@ -86,7 +126,6 @@ export function loadServerConfig(overrides: Partial<ServerConfig> = {}): ServerC
     idleGameTtlMs: parseIntEnv('IDLE_GAME_TTL_MS', 43_200_000),
     finishedRoomTtlMs: parseIntEnv('FINISHED_ROOM_TTL_MS', 1_800_000),
     matchmakingEnabled: parseBoolEnv('MATCHMAKING_ENABLED', true),
-    matchmakingBotFillDelayMs: parseIntEnv('MATCHMAKING_BOT_FILL_DELAY_MS', 12_000),
     logLevel: parseLogLevel(process.env.LOG_LEVEL),
     clientDistPath: path.resolve(__dirname, '../../client/dist'),
     databaseUrl: process.env.DATABASE_URL,
