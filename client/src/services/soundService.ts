@@ -1,6 +1,7 @@
 import {
-  isCrazyGamesForcedMuted,
-  subscribeCrazyGamesMute,
+  cgIsAudioMuted,
+  cgSubscribeSettings,
+  initCrazyGamesSdk,
 } from './crazyGamesSdk';
 import {
   loadMusicEnabled,
@@ -21,6 +22,9 @@ export type SoundCue =
   | 'diceRoll'
   | 'diceLand'
   | 'buy'
+  | 'setComplete'
+  | 'cashGain'
+  | 'cashLoss'
   | 'rent'
   | 'rentPay'
   | 'rentReceive'
@@ -72,8 +76,10 @@ const AMBIENT_CHORDS: readonly (readonly number[])[] = [
 ];
 
 /**
- * Lightweight, zero-dependency Web Audio engine with distinct, clean SFX per game event,
- * independent Ambient Music controls, and strict CrazyGames portal/ad mute synchronization.
+ * Lightweight, zero-dependency Web Audio engine with CrazyGames Ad & Portal Mute compliance.
+ * - Soft attack envelopes prevent clicks/pops on mobile & wired speakers.
+ * - Immediately suspends AudioContext during CrazyGames Midgame/Rewarded ads without overwriting user prefs.
+ * - Syncs automatically with CrazyGames portal-level muteAudio setting.
  */
 class SoundService {
   private ctx: AudioContext | null = null;
@@ -83,7 +89,8 @@ class SoundService {
   private chordIndex = 0;
 
   private muted: boolean = loadSoundMuted();
-  private externalMuted: boolean = isCrazyGamesForcedMuted();
+  private adMuted = false;
+  private platformMuted = false;
   private sfxVolume: number = loadSfxVolume();
   private musicVolume: number = loadMusicVolume();
   private musicEnabled: boolean = loadMusicEnabled();
@@ -92,16 +99,16 @@ class SoundService {
   private listeners = new Set<SoundListener>();
   private unlockBound = false;
   private visibilityBound = false;
-  private sdkMuteBound = false;
+  private cgSettingsBound = false;
 
   constructor() {
     this.bindAutoplayUnlock();
     this.bindVisibilityPause();
-    this.bindCrazyGamesMute();
+    this.bindCrazyGamesAudioSync();
   }
 
   private isEffectivelyMuted(): boolean {
-    return this.muted || this.externalMuted;
+    return this.muted || this.adMuted || this.platformMuted;
   }
 
   getState(): AudioStateSnapshot {
@@ -139,6 +146,53 @@ class SoundService {
 
   isMusicEnabled(): boolean {
     return this.musicEnabled;
+  }
+
+  /**
+   * Called strictly by CrazyGames Ad lifecycle (adStarted -> true, adFinished/adError -> false).
+   * Suspends AudioContext immediately so zero trailing audio leaks during ads.
+   */
+  setAdMuted(muted: boolean): void {
+    if (this.adMuted === muted) return;
+    this.adMuted = muted;
+
+    if (muted) {
+      this.stopMusicLoop();
+      if (this.ctx && this.ctx.state === 'running') {
+        void this.ctx.suspend().catch(() => {});
+      }
+    } else {
+      if (this.ctx && this.ctx.state === 'suspended' && !this.isEffectivelyMuted()) {
+        void this.ctx.resume().catch(() => {});
+      }
+      this.updateMusicGainLive();
+      this.syncMusicLoop();
+    }
+
+    this.notify();
+  }
+
+  /**
+   * Syncs CrazyGames portal-level muteAudio toggle without overwriting player's saved preference.
+   */
+  setPlatformMuted(muted: boolean): void {
+    if (this.platformMuted === muted) return;
+    this.platformMuted = muted;
+
+    if (muted) {
+      this.stopMusicLoop();
+      if (this.ctx && this.ctx.state === 'running') {
+        void this.ctx.suspend().catch(() => {});
+      }
+    } else {
+      if (this.ctx && this.ctx.state === 'suspended' && !this.isEffectivelyMuted()) {
+        void this.ctx.resume().catch(() => {});
+      }
+      this.updateMusicGainLive();
+      this.syncMusicLoop();
+    }
+
+    this.notify();
   }
 
   setVolume(nextVolume: number): number {
@@ -184,7 +238,7 @@ class SoundService {
       saveSoundMuted(false);
     }
     saveMusicEnabled(enabled);
-    if (enabled && !this.externalMuted) {
+    if (enabled && !this.isEffectivelyMuted()) {
       this.unlock();
     }
     this.syncMusicLoop();
@@ -199,6 +253,9 @@ class SoundService {
   toggleMute(): boolean {
     this.muted = !this.muted;
     saveSoundMuted(this.muted);
+    if (!this.isEffectivelyMuted() && this.ctx && this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => {});
+    }
     this.updateMusicGainLive();
     this.syncMusicLoop();
     this.notify();
@@ -206,7 +263,7 @@ class SoundService {
   }
 
   unlock(): void {
-    if (typeof window === 'undefined' || this.externalMuted) return;
+    if (typeof window === 'undefined' || this.adMuted || this.platformMuted) return;
     try {
       const ctx = this.ensureContext();
       if (ctx && ctx.state === 'suspended') {
@@ -262,7 +319,7 @@ class SoundService {
           this.tone(330, 0.035, 'triangle', 0.055, 0.065);
           this.noiseClick(0.032, 1850, 0.09, 0.135);
           this.tone(295, 0.04, 'triangle', 0.055, 0.135);
-          this.noiseClick(0.028, 2300, 0.075, 0.2);
+          this.noiseClick(0.028, 2300, 0.075, 0.20);
           break;
 
         case 'diceLand':
@@ -270,16 +327,25 @@ class SoundService {
           this.glide(210, 145, 0.075, 'sine', 0.09, 0);
           break;
 
-        // ---- Property & Buildings ----
+        // ---- Property, Full-Set Glow & Buildings ----
         case 'buy':
           this.noiseClick(0.025, 1300, 0.06, 0);
           this.tone(523.25, 0.09, 'triangle', 0.12, 0.01);
           this.tone(783.99, 0.17, 'sine', 0.13, 0.085);
           break;
 
+        case 'setComplete':
+          this.tone(523.25, 0.09, 'triangle', 0.115, 0);
+          this.tone(659.25, 0.09, 'triangle', 0.115, 0.055);
+          this.tone(783.99, 0.10, 'triangle', 0.12, 0.11);
+          this.tone(1046.5, 0.14, 'sine', 0.13, 0.165);
+          this.tone(1318.51, 0.24, 'sine', 0.125, 0.22);
+          this.tone(1567.98, 0.30, 'sine', 0.10, 0.275);
+          break;
+
         case 'houseBuild':
           this.noiseClick(0.025, 1100, 0.07, 0);
-          this.tone(440.0, 0.065, 'triangle', 0.1, 0.01);
+          this.tone(440.0, 0.065, 'triangle', 0.10, 0.01);
           this.tone(659.25, 0.12, 'triangle', 0.11, 0.075);
           break;
 
@@ -296,7 +362,17 @@ class SoundService {
           this.tone(392.0, 0.11, 'triangle', 0.09, 0.065);
           break;
 
-        // ---- Money, Rent & Tax ----
+        // ---- Floating Cash Delta (+$200 / -$200), Rent & Tax ----
+        case 'cashGain':
+          this.tone(880.0, 0.06, 'sine', 0.095, 0);
+          this.tone(1174.66, 0.11, 'sine', 0.105, 0.05);
+          break;
+
+        case 'cashLoss':
+          this.tone(440.0, 0.065, 'triangle', 0.09, 0);
+          this.tone(329.63, 0.11, 'triangle', 0.09, 0.055);
+          break;
+
         case 'rentReceive':
           this.tone(880.0, 0.08, 'sine', 0.11, 0);
           this.tone(1318.51, 0.18, 'sine', 0.12, 0.07);
@@ -304,8 +380,8 @@ class SoundService {
 
         case 'rentPay':
         case 'rent':
-          this.tone(293.66, 0.09, 'triangle', 0.1, 0);
-          this.tone(220.0, 0.16, 'sine', 0.1, 0.085);
+          this.tone(293.66, 0.09, 'triangle', 0.10, 0);
+          this.tone(220.0, 0.16, 'sine', 0.10, 0.085);
           break;
 
         case 'taxPay':
@@ -326,14 +402,14 @@ class SoundService {
         // ---- Special Board Tiles ----
         case 'surpriseCard':
           this.tone(493.88, 0.06, 'sine', 0.095, 0);
-          this.tone(659.25, 0.065, 'sine', 0.1, 0.055);
+          this.tone(659.25, 0.065, 'sine', 0.10, 0.055);
           this.tone(830.61, 0.075, 'sine', 0.105, 0.11);
           this.tone(987.77, 0.16, 'sine', 0.105, 0.17);
           break;
 
         case 'treasuryCard':
-          this.tone(440.0, 0.09, 'triangle', 0.1, 0);
-          this.tone(554.37, 0.09, 'triangle', 0.1, 0.07);
+          this.tone(440.0, 0.09, 'triangle', 0.10, 0);
+          this.tone(554.37, 0.09, 'triangle', 0.10, 0.07);
           this.tone(659.25, 0.18, 'sine', 0.11, 0.14);
           break;
 
@@ -355,7 +431,7 @@ class SoundService {
         case 'jailBail':
         case 'jailExit':
           this.noiseClick(0.025, 2200, 0.07, 0);
-          this.tone(392.0, 0.075, 'sine', 0.1, 0.02);
+          this.tone(392.0, 0.075, 'sine', 0.10, 0.02);
           this.tone(493.88, 0.08, 'sine', 0.105, 0.09);
           this.tone(587.33, 0.17, 'sine', 0.115, 0.165);
           break;
@@ -383,7 +459,7 @@ class SoundService {
           this.tone(293.66, 0.13, 'triangle', 0.11, 0);
           this.tone(261.63, 0.13, 'triangle', 0.11, 0.13);
           this.tone(220.0, 0.15, 'triangle', 0.11, 0.26);
-          this.glide(185.0, 146.83, 0.34, 'triangle', 0.115, 0.4);
+          this.glide(185.0, 146.83, 0.34, 'triangle', 0.115, 0.40);
           break;
 
         // ---- Trades & Auctions ----
@@ -400,8 +476,10 @@ class SoundService {
           break;
 
         case 'tradeReject':
-          this.tone(246.94, 0.09, 'sine', 0.095, 0);
-          this.tone(196.0, 0.16, 'sine', 0.095, 0.095);
+          this.noiseClick(0.022, 1150, 0.065, 0);
+          this.tone(415.3, 0.085, 'triangle', 0.14, 0);
+          this.tone(311.13, 0.10, 'triangle', 0.14, 0.08);
+          this.glide(261.63, 215.0, 0.19, 'triangle', 0.135, 0.165);
           break;
 
         case 'auctionBid':
@@ -414,16 +492,16 @@ class SoundService {
           this.noiseClick(0.024, 1500, 0.075, 0.075);
           this.tone(523.25, 0.08, 'triangle', 0.11, 0.09);
           this.tone(659.25, 0.09, 'triangle', 0.115, 0.165);
-          this.tone(783.99, 0.2, 'sine', 0.12, 0.24);
+          this.tone(783.99, 0.20, 'sine', 0.12, 0.24);
           break;
 
         // ---- Victory, Room & Error ----
         case 'victory':
-          this.tone(523.25, 0.1, 'triangle', 0.12, 0);
-          this.tone(659.25, 0.1, 'triangle', 0.12, 0.095);
+          this.tone(523.25, 0.10, 'triangle', 0.12, 0);
+          this.tone(659.25, 0.10, 'triangle', 0.12, 0.095);
           this.tone(783.99, 0.11, 'triangle', 0.13, 0.19);
           this.tone(1046.5, 0.32, 'sine', 0.14, 0.295);
-          this.tone(1318.51, 0.34, 'sine', 0.1, 0.32);
+          this.tone(1318.51, 0.34, 'sine', 0.10, 0.32);
           break;
 
         case 'error':
@@ -450,31 +528,17 @@ class SoundService {
     }
   }
 
-  private bindCrazyGamesMute(): void {
-    if (this.sdkMuteBound || typeof window === 'undefined') return;
-    this.sdkMuteBound = true;
-    subscribeCrazyGamesMute((forcedMuted) => {
-      if (this.externalMuted === forcedMuted) return;
-      this.externalMuted = forcedMuted;
-
-      if (forcedMuted) {
-        this.stopMusicLoop();
-        if (this.ctx && this.ctx.state === 'running') {
-          void this.ctx.suspend().catch(() => {
-            // Ignore audio suspend failures
-          });
+  private bindCrazyGamesAudioSync(): void {
+    if (this.cgSettingsBound || typeof window === 'undefined') return;
+    this.cgSettingsBound = true;
+    void initCrazyGamesSdk().then((ready) => {
+      if (!ready) return;
+      this.setPlatformMuted(cgIsAudioMuted());
+      cgSubscribeSettings((settings) => {
+        if (typeof settings.muteAudio === 'boolean') {
+          this.setPlatformMuted(settings.muteAudio);
         }
-      } else {
-        if (!this.muted && this.ctx && this.ctx.state === 'suspended') {
-          void this.ctx.resume().catch(() => {
-            // Ignore resume before user gesture
-          });
-        }
-        this.updateMusicGainLive();
-        this.syncMusicLoop();
-      }
-
-      this.notify();
+      });
     });
   }
 
@@ -580,12 +644,7 @@ class SoundService {
     this.updateMusicGainLive();
 
     const triggerPadChord = () => {
-      if (
-        !this.ctx ||
-        this.isEffectivelyMuted() ||
-        !this.musicEnabled ||
-        this.musicVolume <= 0.005
-      ) {
+      if (!this.ctx || this.isEffectivelyMuted() || !this.musicEnabled || this.musicVolume <= 0.005) {
         return;
       }
       if (this.ctx.state === 'suspended') return;
@@ -628,7 +687,6 @@ class SoundService {
     }
   }
 
-  /** Click-free musical tone with soft 5ms attack and smooth exponential decay. */
   private tone(
     freq: number,
     durationSec: number,
@@ -657,7 +715,6 @@ class SoundService {
     osc.stop(stopAt + 0.01);
   }
 
-  /** Smooth pitch-glide tone (used for settle thuds, errors & bankruptcy). */
   private glide(
     startFreq: number,
     endFreq: number,
@@ -688,7 +745,6 @@ class SoundService {
     osc.stop(stopAt + 0.01);
   }
 
-  /** Short bandpass-filtered noise burst for realistic dice taps, stamps & lock clicks. */
   private noiseClick(
     durationSec: number,
     centerFreq: number,
