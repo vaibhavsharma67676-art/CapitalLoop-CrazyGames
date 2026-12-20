@@ -3,11 +3,11 @@ import http from 'node:http';
 import path from 'node:path';
 import type { ClientToServerEvents, ServerToClientEvents } from '@capitalloop/shared';
 import compression from 'compression';
-import cors from 'cors';
+import cors, { type CorsOptions } from 'cors';
 import express, { type Express } from 'express';
 import helmet from 'helmet';
 import { Server } from 'socket.io';
-import type { ServerConfig } from './config';
+import { isAllowedOrigin, type ServerConfig } from './config';
 import { GameController } from './game/gameController';
 import { createApiRouter } from './http/apiRoutes';
 import { createErrorHandler } from './middleware/errorHandler';
@@ -15,6 +15,7 @@ import { createHttpRateLimitMiddleware } from './middleware/httpRateLimit';
 import { MatchmakingManager } from './rooms/matchmakingManager';
 import { RoomManager } from './rooms/roomManager';
 import { roomCodeSchema } from './security/validators';
+import { renderSpaHtml } from './seo/spaSeo';
 import { AuthService } from './services/authService';
 import { AppDatabase } from './services/db/database';
 import { createSqlAdapter } from './services/db/sqlAdapter';
@@ -36,74 +37,6 @@ export interface CapitalLoopServerInstance {
   close: () => Promise<void>;
 }
 
-const CRAZYGAMES_ALLOWED_DOMAINS = [
-  'crazygames.com',
-  'crazygames.eu',
-  'crazygames.io',
-  '1001juegos.com',
-  'crazygames.fr',
-  'crazygames.de',
-  'crazygames.es',
-  'crazygames.it',
-  'crazygames.nl',
-  'crazygames.pl',
-  'crazygames.ru',
-  'crazygames.co.id',
-  'crazygames.jp',
-  'crazygames.com.br',
-  'crazygames.com.tr',
-] as const;
-
-function isCrazyGamesOrLocalOrigin(origin: string): boolean {
-  try {
-    const parsed = new URL(origin);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      return false;
-    }
-
-    const hostname = parsed.hostname.toLowerCase();
-    if (hostname === 'localhost' || hostname === '127.0.0.1') {
-      return true;
-    }
-
-    if (parsed.protocol !== 'https:') {
-      return false;
-    }
-
-    return CRAZYGAMES_ALLOWED_DOMAINS.some(
-      (domain) => hostname === domain || hostname.endsWith(`.${domain}`),
-    );
-  } catch {
-    return false;
-  }
-}
-
-function createCorsOriginValidator(configuredOrigins: string[]) {
-  const allowWildcard = configuredOrigins.includes('*');
-  const exactOrigins = new Set(
-    configuredOrigins.map((origin) => origin.replace(/\/+$/, '').toLowerCase()),
-  );
-
-  return (
-    origin: string | undefined,
-    callback: (err: Error | null, allow?: boolean) => void,
-  ): void => {
-    // Allow non-browser health probes and direct server checks
-    if (!origin) {
-      callback(null, true);
-      return;
-    }
-
-    const normalized = origin.replace(/\/+$/, '').toLowerCase();
-    if (allowWildcard || exactOrigins.has(normalized) || isCrazyGamesOrLocalOrigin(origin)) {
-      callback(null, true);
-      return;
-    }
-
-    callback(null, false);
-  };
-}
-
 export async function createCapitalLoopServer(
   config: ServerConfig,
 ): Promise<CapitalLoopServerInstance> {
@@ -123,20 +56,17 @@ export async function createCapitalLoopServer(
 
   app.disable('x-powered-by');
 
-  const allowedOrigins = config.clientOrigin
-    .split(',')
-    .map((o) => o.trim())
-    .filter(Boolean);
-
-  const corsOriginValidator = createCorsOriginValidator(allowedOrigins);
-  const crazyGamesFrameAncestors = CRAZYGAMES_ALLOWED_DOMAINS.flatMap((domain) => [
-    `https://${domain}`,
-    `https://*.${domain}`,
-  ]);
+  const corsOriginHandler: CorsOptions['origin'] = (origin, callback) => {
+    if (isAllowedOrigin(origin, config)) {
+      callback(null, true);
+      return;
+    }
+    logger.warn('Blocked CORS origin', { origin: origin ?? 'unknown' });
+    callback(null, false);
+  };
 
   app.use(
     helmet({
-      frameguard: false,
       contentSecurityPolicy: {
         directives: {
           defaultSrc: ["'self'"],
@@ -148,14 +78,17 @@ export async function createCapitalLoopServer(
             "'self'",
             'ws:',
             'wss:',
-            ...crazyGamesFrameAncestors,
-            ...allowedOrigins.filter((o) => o !== '*'),
+            'https:',
+            ...config.allowedOrigins.filter((o) => o !== '*'),
           ],
           objectSrc: ["'none'"],
           frameAncestors: [
             "'self'",
-            ...crazyGamesFrameAncestors,
-            ...(isProduction ? [] : ['http://localhost:*', 'http://127.0.0.1:*']),
+            'https://*.crazygames.com',
+            'https://*.crazygames.eu',
+            'https://*.crazygames.io',
+            'https://*.1001juegos.com',
+            'https://*.crazygames-gameframe.com',
           ],
         },
       },
@@ -166,14 +99,13 @@ export async function createCapitalLoopServer(
 
   app.use(
     cors({
-      origin: corsOriginValidator,
+      origin: corsOriginHandler,
       credentials: true,
     }),
   );
 
   // HTTP compression (gzip/brotli) — keeps payloads light on low-tier hosting.
   app.use(compression());
-
   app.use(express.json({ limit: '2mb' }));
 
   const persistence = new FilePersistenceService(config.dataDir, config.enablePersistence, logger);
@@ -203,14 +135,13 @@ export async function createCapitalLoopServer(
   const httpServer = http.createServer(app);
   const io = new Server<ClientToServerEvents, ServerToClientEvents>(httpServer, {
     cors: {
-      origin: corsOriginValidator,
+      origin: corsOriginHandler,
       credentials: true,
     },
     transports: ['websocket', 'polling'],
     pingInterval: 20_000,
     pingTimeout: 25_000,
     maxHttpBufferSize: 128 * 1024,
-    // Per-message WebSocket compression to cut sync payload sizes.
     perMessageDeflate: {
       threshold: 1024,
     },
@@ -229,7 +160,7 @@ export async function createCapitalLoopServer(
         const token = authService.parseSessionCookie(cookieHeader);
         return authService.resolveUserIdFromTokenSync(token);
       },
-      onMatchConcluded: (roomCode, record, gameState) => {
+      onMatchConcluded: (_roomCode, record, gameState) => {
         statsService.recordMatchConclusion(record, gameState);
       },
     },
@@ -255,21 +186,20 @@ export async function createCapitalLoopServer(
     res.json({
       ok: true,
       service: 'capitalloop-crazygames-server',
-      mode: config.matchmakingEnabled ? 'private-rooms-and-quick-match' : 'private-rooms-only',
       features: {
         privateRooms: true,
         bots: true,
         quickMatch: config.matchmakingEnabled,
-        quickChatOnly: true,
         boards: 3,
       },
       timestamp: Date.now(),
     });
   });
 
-  // Prevent search crawlers from indexing the dedicated CrazyGames backend host
+  // Prevent search crawlers from indexing the dedicated CrazyGames API backend
   app.get('/robots.txt', (_req, res) => {
-    res.type('text/plain').send('User-agent: *\nDisallow: /\n');
+    res.type('text/plain');
+    res.send('User-agent: *\nDisallow: /\n');
   });
 
   // Safe public client configuration (never leaks secrets or private rooms)
@@ -289,7 +219,7 @@ export async function createCapitalLoopServer(
         ok: false,
         exists: false,
         joinable: false,
-        reason: 'Invalid 5-character private room code.',
+        reason: 'Invalid 5-character room code.',
       });
       return;
     }
@@ -307,14 +237,6 @@ export async function createCapitalLoopServer(
   if (fs.existsSync(config.clientDistPath)) {
     const indexHtml = fs.readFileSync(path.join(config.clientDistPath, 'index.html'), 'utf8');
 
-    // Deep links (/join/:code, /faq, ...) resolve Vite's relative "./assets/..."
-    // paths against the route directory (e.g. /join/assets/...) and 404. Injecting
-    // <base href="/"> makes every deep link resolve assets from the site root while
-    // keeping the Vite `base: './'` build required for CrazyGames ZIP hosting.
-    const indexHtmlWithBase = indexHtml.includes('<base href=')
-      ? indexHtml
-      : indexHtml.replace('<head>', '<head>\n    <base href="/">');
-
     app.use(
       '/assets',
       express.static(path.join(config.clientDistPath, 'assets'), {
@@ -323,6 +245,7 @@ export async function createCapitalLoopServer(
         immutable: true,
       }),
     );
+
     app.use(
       express.static(config.clientDistPath, {
         maxAge: '1h',
@@ -330,8 +253,9 @@ export async function createCapitalLoopServer(
       }),
     );
 
-    app.get('*', (_req, res) => {
-      res.type('html').send(indexHtmlWithBase);
+    app.get('*', (req, res) => {
+      const rendered = renderSpaHtml(indexHtml, req.path);
+      res.type('html').send(rendered ?? indexHtml);
     });
   }
 
@@ -351,7 +275,6 @@ export async function createCapitalLoopServer(
       await roomManager.init();
     },
     close: async () => {
-      matchmakingManager.clearAll();
       stopSocketIntervals();
       gameController.shutdown();
       await roomManager.shutdown();
